@@ -64,6 +64,10 @@ type TaskDTO struct {
 	CoverageEnabled    bool               `json:"coverage_enabled"` // asset coverage feature switch (fixed at creation)
 	PlanQuietMode      bool               `json:"plan_quiet_mode"`  // planner quiet-mode switch (#86), editable mid-run
 	TargetGate         bool               `json:"target_gate"`      // approval gate for asset targets, opt-in, editable mid-run
+	// CreatedBy is the principal that created the task, so a dispatch stays
+	// attributable when the task is read back: "ARTEX" for the operator
+	// session, "machine:<token name>" for a scoped credential.
+	CreatedBy string `json:"created_by,omitempty"`
 }
 
 // FindingSeverityDTO is the per-severity finding count shown in the task list (critical/high/medium/low).
@@ -147,6 +151,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		CoverageEnabled:    t.CoverageEnabled,
 		PlanQuietMode:      t.PlanQuietMode,
 		TargetGate:         t.targetGate.Load(),
+		CreatedBy:          t.CreatedBy,
 	}
 }
 

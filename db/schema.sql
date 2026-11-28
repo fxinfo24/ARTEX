@@ -1627,3 +1627,24 @@ CREATE INDEX IF NOT EXISTS idx_coverage_ledger_history_task ON coverage_ledger_h
 -- written with the guarded terminal status, cleared when the task moves back to a
 -- non-terminal state (revive), so an earlier run's reason never marks a later one.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS end_reason TEXT NOT NULL DEFAULT '';
+
+-- Scoped machine credentials (migration 0018). See migrations/0018_api_tokens.sql:
+-- a named token carries its own scopes and revocation, so a machine principal is
+-- distinct from the operator session in the audit trail and survives a password
+-- rotation. Only the SHA-256 of the secret is stored.
+CREATE TABLE IF NOT EXISTS api_tokens (
+    id           BIGSERIAL PRIMARY KEY,
+    name         TEXT NOT NULL,
+    scopes       TEXT[] NOT NULL DEFAULT '{}',
+    secret_hash  TEXT NOT NULL,
+    created_by   TEXT NOT NULL DEFAULT '',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_used_at TIMESTAMPTZ,
+    revoked_at   TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_api_tokens_active_name
+    ON api_tokens(name) WHERE revoked_at IS NULL;
+
+-- Who created a task: "ARTEX" for the operator session, "machine:<token name>"
+-- for a scoped credential, '' when unknown (pre-attribution or no HTTP request).
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS created_by TEXT NOT NULL DEFAULT '';

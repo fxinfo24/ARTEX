@@ -297,6 +297,12 @@ worker remains confined to the intent it claimed.
 - **Untrusted-output boundary (on by default)**: tool results are framed between nonce-tagged
   markers so the model treats them as data, not instructions. Disable with
   `ARTEX_UNTRUSTED_BOUNDARY=0`.
+- **Scoped API tokens**: a program can drive tasks without holding the operator password. A token
+  is a named principal with an explicit scope list (`tasks:create`, `tasks:read`, `tasks:scope`,
+  `tasks:control`, `traffic:read`); any route outside that list is refused, it cannot approve a
+  gated target, and
+  it survives a password change. Tasks it creates record `created_by: machine:<name>`, so the audit
+  trail names the caller. See [docs/scoped-api-tokens.md](docs/scoped-api-tokens.md).
 
 ### Assets and coverage
 

@@ -1111,11 +1111,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/intercept/judge", s.interceptSetJudgeConfig)
 	mux.HandleFunc("GET /api/intercept/judge/usage", s.interceptJudgeUsage) // cumulative token usage of fallback approval
 
-	// /api/* goes through CORS + JWT; everything else is served by the embedded
-	// frontend, which requires a session cookie on every page except /login and
-	// /setup (webuiAuthGuard — a static export carries no Next middleware). With
-	// the no-embed build the webui handler just 404s (run `next dev` separately).
-	api := cors(s.requireAuth(mux))
+	// Scoped machine credentials (A6): issue, list and revoke. Operator session
+	// only — these are absent from machineMux, so a token cannot manage tokens.
+	mux.HandleFunc("GET /api/api-tokens", s.listAPITokens)
+	mux.HandleFunc("POST /api/api-tokens", s.createAPIToken)
+	mux.HandleFunc("DELETE /api/api-tokens/{id}", s.revokeAPIToken)
+
+	// /api/* goes through CORS + authentication; everything else is served by the
+	// embedded frontend, which requires a session cookie on every page except
+	// /login and /setup (webuiAuthGuard — a static export carries no Next
+	// middleware). With the no-embed build the webui handler just 404s (run
+	// `next dev` separately). A machine credential is routed through its own
+	// scope-limited mux instead of the console routes (see apitokens.go).
+	api := cors(s.requireAuth(s.apiRouter(mux, s.machineMux())))
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
 	webui := s.webuiHandler()
@@ -1824,6 +1832,9 @@ type taskCredentialReq struct {
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
+	// Who asked for this task, recorded on the row: "ARTEX" for the operator
+	// session, "machine:<token name>" for a scoped credential.
+	actor := actorFrom(r)
 	var req createTaskReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
@@ -1884,6 +1895,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		InterceptRules:  interceptRules,
 		LLMRotate:       req.LLMRotate,
 		TargetGate:      req.TargetGate,
+		CreatedBy:       actor,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
@@ -1897,7 +1909,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	log.Printf("[task] created task #%s «%s» goal: %s", t.ID, req.Description, req.Goal)
+	log.Printf("[task] created task #%s «%s» goal: %s (by %s)", t.ID, req.Description, req.Goal, actor)
 	// Task credentials (#3): rows land after the task row commits; a bad entry
 	// fails the whole request so the UI never shows a half-configured task.
 	if len(req.Credentials) > 0 {
