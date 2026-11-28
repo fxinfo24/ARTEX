@@ -11,15 +11,30 @@ import (
 // Hierarchical run budgets (agent/budget.go), off unless an ARTEX_*_BUDGET_* env
 // var is set. Every helper here is a no-op when budgetFor returns nil.
 
-// budgetFor returns the task's budget ledger, created on first use from the env;
-// nil when no budget is configured (passthrough).
-func (e *Engine) budgetFor(taskID string) *agent.BudgetLedger {
-	if v, ok := e.budgets.Load(taskID); ok {
+// taskBudgetCaps is the task's own run-budget cap (0 = inherit the instance
+// setting), in the ledger's units: tokens = input + output of every metered
+// call, turns = metered calls.
+func taskBudgetCaps(t *Task) agent.Budget {
+	if t == nil {
+		return agent.NewBudget(0, 0)
+	}
+	return agent.NewBudget(t.BudgetTokens, t.BudgetTurns)
+}
+
+// budgetFor returns the task's budget ledger, created on first use; nil when
+// neither the instance env nor the task sets a cap (passthrough).
+//
+// A task's own cap can only tighten the instance setting: per dimension the
+// effective cap is min(instance, task), and an unset dimension on either side
+// stays unlimited, so an operator's ceiling stays a ceiling.
+func (e *Engine) budgetFor(t *Task) *agent.BudgetLedger {
+	if v, ok := e.budgets.Load(t.ID); ok {
 		return v.(*agent.BudgetLedger)
 	}
-	created := agent.NewBudgetLedger(agent.BudgetsFromEnv())
-	e.seedBudget(taskID, created)
-	v, loaded := e.budgets.LoadOrStore(taskID, created)
+	envTask, envIntent := agent.BudgetsFromEnv()
+	created := agent.NewBudgetLedger(agent.EffectiveBudget(taskBudgetCaps(t), envTask), envIntent)
+	e.seedBudget(t.ID, created)
+	v, loaded := e.budgets.LoadOrStore(t.ID, created)
 	if loaded {
 		return v.(*agent.BudgetLedger)
 	}
@@ -54,7 +69,7 @@ func (e *Engine) seedBudget(taskID string, ledger *agent.BudgetLedger) {
 // wrap-up (exactly once: the settle sequence with the budget words) and reports
 // that the normal round must not run. ctx is the planner loop's context.
 func (e *Engine) budgetStop(ctx context.Context, t *Task) bool {
-	l := e.budgetFor(t.ID)
+	l := e.budgetFor(t)
 	if l == nil {
 		return false
 	}
@@ -74,7 +89,7 @@ func (e *Engine) budgetStop(ctx context.Context, t *Task) bool {
 // budgetRoundCtx attaches a planner round's budget (the one-line remaining
 // budget, the wrap-up flag) and meters the round's own calls into the task.
 func (e *Engine) budgetRoundCtx(ctx context.Context, t *Task, wrapup bool) context.Context {
-	l := e.budgetFor(t.ID)
+	l := e.budgetFor(t)
 	if l == nil {
 		return ctx
 	}
@@ -84,15 +99,15 @@ func (e *Engine) budgetRoundCtx(ctx context.Context, t *Task, wrapup bool) conte
 
 // budgetBlocksClaim reports whether a worker must not claim a new intent: the
 // remaining task budget is below one worker's cost estimate, or the wrap-up started.
-func (e *Engine) budgetBlocksClaim(taskID string) bool {
-	l := e.budgetFor(taskID)
+func (e *Engine) budgetBlocksClaim(t *Task) bool {
+	l := e.budgetFor(t)
 	return l != nil && !l.State().Dispatch
 }
 
 // budgetIntent opens the meter of one worker run: ctx meters its calls and
 // clamps its turns; the returned meter feeds the tool hook. nil = no budget.
-func (e *Engine) budgetIntent(ctx context.Context, taskID string) (context.Context, *agent.IntentMeter) {
-	l := e.budgetFor(taskID)
+func (e *Engine) budgetIntent(ctx context.Context, t *Task) (context.Context, *agent.IntentMeter) {
+	l := e.budgetFor(t)
 	if l == nil {
 		return ctx, nil
 	}

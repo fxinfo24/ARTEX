@@ -1053,7 +1053,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if fp, err := t.Store.OpenGoalFingerprint(); err == nil {
 			e.goalFP.Store(t.ID, fp)
 		}
-		if e.budgetBlocksClaim(t.ID) {
+		if e.budgetBlocksClaim(t) {
 			t.Notify() // this round crossed the budget: settle on the next round, not at the next heartbeat
 		}
 		e.touch(t.ID)
@@ -1161,7 +1161,7 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 			}
 			continue // task timeout settlement in progress: claim no new intents (running ones settle themselves; the coordinator waits for them to drain)
 		}
-		if e.budgetBlocksClaim(t.ID) {
+		if e.budgetBlocksClaim(t) {
 			if sleepCtx(ctx, 1000*time.Millisecond) {
 				return
 			}
@@ -1260,7 +1260,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	// Run budget (off by default): meter this run's calls; its effective budget is
 	// min(intent budget, task remaining above the wrap-up reserve).
-	workCtx, meter := e.budgetIntent(workCtx, t.ID)
+	workCtx, meter := e.budgetIntent(workCtx, t)
 	if intent.Origin == "seed" {
 		var seedOnce sync.Once
 		workCtx = agent.WithSeedWriteNotify(workCtx, func() {

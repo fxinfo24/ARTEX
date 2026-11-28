@@ -65,10 +65,14 @@ type Task struct {
 	CompanyIDs        []int64 `json:"company_ids,omitempty"`
 	Status            string  `json:"status"` // persisted lifecycle status (done/failed/timeout are terminal; empty/other is derived from runtime state)
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md). DeadlineAt/FirstRunAt are unix seconds, 0 = unset/not yet run.
-	TimeoutSeconds       int  `json:"timeout_seconds"`
-	PlanHeartbeatSeconds int  `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
-	PlanQuietMode        bool `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
-	CoverageEnabled      bool `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
+	TimeoutSeconds int `json:"timeout_seconds"`
+	// Per-task run budget caps (agent/budget.go); 0 = inherit the instance
+	// setting, and a set value only tightens it (see db.Task.BudgetTokens).
+	BudgetTokens         int64 `json:"budget_tokens"`
+	BudgetTurns          int64 `json:"budget_turns"`
+	PlanHeartbeatSeconds int   `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
+	PlanQuietMode        bool  `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
+	CoverageEnabled      bool  `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
 	// CreatedBy is the principal that created the task ("ARTEX",
 	// "machine:<token name>", or "" when unknown); see db.Task.CreatedBy.
 	CreatedBy   string                 `json:"created_by,omitempty"`
@@ -1034,6 +1038,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		SourceTaskIDs:  append([]int64(nil), pt.SourceTaskIDs...),
 		CompanyIDs:     append([]int64(nil), pt.CompanyIDs...),
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
+		BudgetTokens: pt.BudgetTokens, BudgetTurns: pt.BudgetTurns,
 		PlanQuietMode:   pt.PlanQuietMode,
 		CoverageEnabled: pt.CoverageEnabled,
 		CreatedBy:       pt.CreatedBy,
