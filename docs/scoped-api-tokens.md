@@ -12,8 +12,12 @@ audit trail.
 
 ## Issue, list, revoke
 
-The three endpoints are available to the operator session only. A token cannot
-mint or revoke another token.
+In the console, **Settings → API tokens** lists every credential, issues one
+(name + scopes) and revokes one. The secret is shown once, in that card, right
+after creation; the list never carries it again.
+
+The three endpoints are also available to the operator session only. A token
+cannot mint or revoke another token.
 
 ```bash
 TOKEN=$(curl -s -X POST http://127.0.0.1:8787/api/auth/login \

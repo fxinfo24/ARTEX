@@ -1083,6 +1083,22 @@ export interface NoiseStatus {
   }[];
 }
 
+// ---- scoped machine credentials (Settings → API tokens) ----
+// Mirrors db.APITokenScopes. A token can only call the routes its scopes name.
+export type APITokenScope = "tasks:create" | "tasks:read" | "tasks:scope" | "tasks:control" | "traffic:read";
+
+// GET /api/api-tokens. The secret is never part of a listed token: it exists only in
+// the create response.
+export interface APIToken {
+  id: number;
+  name: string;
+  scopes: APITokenScope[];
+  created_by: string;
+  created_at: string;
+  last_used_at?: string | null;
+  revoked_at?: string | null;
+}
+
 // ---- Vulnerability IM push ----
 
 // NotificationFilter is a channel's filter conditions; all fields are optional, absent means no filtering.

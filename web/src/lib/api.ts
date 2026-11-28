@@ -9,6 +9,8 @@ import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
 import type {
   ActiveFindingRetest,
+  APIToken,
+  APITokenScope,
   Activity,
   Agent,
   AgentDetail,
@@ -1038,6 +1040,17 @@ export const api = {
   settings: () => get<Settings>(`/settings`),
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
   noiseStatus: () => get<import("@/lib/types").NoiseStatus>(`/settings/noise`),
+
+  // ---- scoped machine credentials (operator session only) ----
+  // A token's plaintext secret exists only in the create response; nothing reads it back.
+  apiTokens: () =>
+    get<{ tokens: APIToken[] | null; scopes: APITokenScope[] | null }>(`/api-tokens`).then((r) => ({
+      tokens: arr(r.tokens),
+      scopes: arr(r.scopes),
+    })),
+  createAPIToken: (body: { name: string; scopes: APITokenScope[] }) =>
+    post<{ token: APIToken; secret: string }>(`/api-tokens`, body),
+  revokeAPIToken: (id: number) => del<{ ok: boolean }>(`/api-tokens/${id}`),
   // Run a real "test" search with the given (or saved) config to verify it works.
   testWebSearch: (patch: {
     web_search_backend?: string;
