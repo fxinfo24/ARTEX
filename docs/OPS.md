@@ -91,3 +91,51 @@ When Postgres is not configured, database-dependent tests skip themselves; that 
 expected. Set `ARTEX_PG_DSN` to run them. CI uses `go test -p 1 ./...` because test
 packages share a Postgres service and use suffixed per-package databases
 (`SuffixTestDatabase`).
+
+For a local database that persists between runs, `scripts/test-db.sh up` starts a
+disposable `postgres:16-alpine` container on `127.0.0.1:55432` (role `artex`, base
+database `artextest`, superuser so the per-package suffixed databases can be
+created) and `scripts/test-db.sh dsn` prints the matching DSN:
+
+```bash
+scripts/test-db.sh up
+export ARTEX_PG_DSN="$(scripts/test-db.sh dsn)"
+go test -p 1 ./db ./server
+```
+
+`down` removes the container but keeps its data volume; `purge` removes both. Never
+point `ARTEX_PG_DSN` at a database you care about — the tests create and drop rows
+in it.
+
+## 6. Migration ledger repair
+
+The startup migration check requires every `schema_migrations` row to name a file
+this binary ships, with the same name *and* SHA-256 (`db/migrate.go`). A database
+that was migrated by a file that was later renumbered fails the boot with:
+
+```
+open stores: apply migrations: migration 0015: database records file 0015_task_budget.sql
+but this binary has 0015_chat_bridges.sql
+```
+
+The ledger, not the schema, is wrong in that case: the objects still exist. Repair
+only the row — never `DROP` objects to make the check pass.
+
+1. Identify the recorded file by its checksum, e.g.
+   `git show <commit>:db/migrations/<old>.sql | shasum -a 256` over
+   `git rev-list --all`, and confirm what it contained.
+2. Confirm its statements are reproduced by the migration that replaced it (the
+   `IF NOT EXISTS` variants make the re-application a no-op).
+3. Back the database up (`./scripts/backup.sh`, or `pg_dump -Fc`).
+4. Delete the orphan row in a transaction, guarded by version, name and checksum:
+   `DELETE FROM schema_migrations WHERE version=15 AND name='0015_task_budget.sql'
+   AND checksum='82f6068e…';`
+5. Restart. The pending migrations then apply in order and the ledger matches the
+   shipped files again.
+
+The 2026-11-29 incident was exactly this: a local `0015_task_budget.sql` (checksum
+`82f6068e…`, two `ADD COLUMN IF NOT EXISTS` on `tasks`) had been applied to the live
+database before that work was rebased onto upstream and renumbered to
+`0019_task_budget.sql`. Deleting that single orphan row let 0015–0019 apply: 0015–0017
+created the chat-bridge tables and the fact-capture repair function, 0018–0019 were
+no-ops over objects already present.
