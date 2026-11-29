@@ -8,16 +8,19 @@
 # GHCR publish step, so the pull above fails with "denied" until then. Use
 # `docker compose up -d --build` with docker-compose.yml in the meantime.
 #
-# Set POSTGRES_PASSWORD in .env. Pin the image with ARTEX_IMAGE_TAG=v0.7.1 in
-# .env; unset uses latest. The image carries the built-in /app/skills; this file
+# Secrets come from secrets.env (gitignored, mode 0600), not from .env. Pin the
+# image with ARTEX_IMAGE_TAG=v0.7.1 in .env; unset uses latest. The image carries the built-in /app/skills; this file
 # does not mount a host skills/ directory. To use custom skills, copy them into a
 # host directory and add `- ./skills:/app/skills` to the artex volumes.
 services:
   postgres:
     image: postgres:16-alpine
+    # Secrets live in secrets.env (gitignored, mode 0600), never in this file and
+    # never in .env. See docker-compose.yml for the full explanation.
+    env_file:
+      - ./secrets.env
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-artex}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-artex}
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -30,6 +33,10 @@ services:
 
   artex:
     image: ghcr.io/baarai/artex:${ARTEX_IMAGE_TAG:-latest}
+    # POSTGRES_PASSWORD/ARTEX_PG_PASSWORD and the provider API keys arrive from
+    # secrets.env (gitignored, mode 0600).
+    env_file:
+      - ./secrets.env
     # Agent processes run as an unprivileged executor (-exec-uid): no setuid program
     # or file capability may raise them back to root.
     security_opt:
@@ -43,11 +50,9 @@ services:
       ARTEX_PG_HOST: postgres
       ARTEX_PG_PORT: "5432"
       ARTEX_PG_USER: ${POSTGRES_USER:-artex}
-      ARTEX_PG_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
       ARTEX_PG_DBNAME: ${POSTGRES_DB:-artex}
       ARTEX_PG_SSLMODE: disable
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      # ARTEX_PG_PASSWORD and the provider API keys come from secrets.env.
       ARTEX_LLM_PROVIDER: ${ARTEX_LLM_PROVIDER:-}
       ARTEX_LLM_MODEL: ${ARTEX_LLM_MODEL:-}
       ARTEX_LLM_BASE_URL: ${ARTEX_LLM_BASE_URL:-}
@@ -56,9 +61,8 @@ services:
       # (e.g. host.docker.internal:11434 for Ollama).
       ARTEX_LLM_PRIVATE_ENDPOINTS: ${ARTEX_LLM_PRIVATE_ENDPOINTS:-}
       ARTEX_JWT_KEY_DIR: /app/keys
-      # Optional: key for secrets at rest; empty = keys/secret.key (generated at
-      # first start).
-      ARTEX_SECRET_KEY: ${ARTEX_SECRET_KEY:-}
+      # Optional ARTEX_SECRET_KEY for secrets at rest also lives in secrets.env;
+      # when it is absent the server uses keys/secret.key, generated at first start.
       ARTEX_TRUSTED_PROXIES: ${ARTEX_TRUSTED_PROXIES:-}
       # Untrusted-output boundary: on by default (empty = on); set 0 to disable.
       ARTEX_UNTRUSTED_BOUNDARY: ${ARTEX_UNTRUSTED_BOUNDARY:-}
