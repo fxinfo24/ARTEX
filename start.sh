@@ -17,6 +17,32 @@ cd "$(dirname "$0")" || exit 1
 BIN=./artex
 [ -x "$BIN" ] || { echo "[artex] executable $BIN not found" >&2; exit 1; }
 
+# Preflight: refuse to start on a half-filled secrets file.
+#
+# Under Docker the secrets arrive from secrets.env via `env_file:` — POSTGRES_PASSWORD
+# (Postgres) and ARTEX_PG_PASSWORD (this server), which must be the same value. When
+# either is missing the failure otherwise surfaces much later as a vague database
+# authentication error, or as Postgres silently keeping the password it was first
+# initialised with. Only checked when the env-var configuration path is actually in use,
+# so a local run driven by config.json is unaffected.
+preflight_secrets() {
+	status=0
+	if [ -n "${ARTEX_PG_HOST:-}" ] && [ -z "${ARTEX_PG_DSN:-}" ] && [ -z "${ARTEX_PG_PASSWORD:-}" ]; then
+		echo "[artex] refusing to start: ARTEX_PG_PASSWORD is empty." >&2
+		echo "[artex] The Docker deployment reads it from secrets.env; see secrets.env.example." >&2
+		echo "[artex]   cp secrets.env.example secrets.env && chmod 600 secrets.env" >&2
+		status=1
+	fi
+	if [ -n "${POSTGRES_PASSWORD:-}" ] && [ -n "${ARTEX_PG_PASSWORD:-}" ] && [ "$POSTGRES_PASSWORD" != "$ARTEX_PG_PASSWORD" ]; then
+		echo "[artex] refusing to start: POSTGRES_PASSWORD and ARTEX_PG_PASSWORD differ." >&2
+		echo "[artex] Postgres and ARTEX must share one password; set both lines in secrets.env." >&2
+		status=1
+	fi
+	return $status
+}
+
+preflight_secrets || exit 1
+
 MAX_DELAY=60
 
 child=0
