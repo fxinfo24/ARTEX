@@ -20,10 +20,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/config"
-	"github.com/Autumn-27/artex/egress"
-	"github.com/Autumn-27/artex/server"
+	"github.com/fxinfo24/ARTEX/agent"
+	"github.com/fxinfo24/ARTEX/config"
+	"github.com/fxinfo24/ARTEX/egress"
+	"github.com/fxinfo24/ARTEX/server"
 )
 
 // configSnapshot is the single startup log line describing the effective

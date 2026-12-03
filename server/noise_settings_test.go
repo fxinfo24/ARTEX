@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/egress"
+	"github.com/fxinfo24/ARTEX/egress"
 )
 
 func TestNoiseProfileSettingHTTP(t *testing.T) {

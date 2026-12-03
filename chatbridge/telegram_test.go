@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/notify"
+	"github.com/fxinfo24/ARTEX/notify"
 )
 
 const testToken = "123456789:AAtest_token-abcdefghijklmnop"

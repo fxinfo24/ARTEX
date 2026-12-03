@@ -20,7 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/Autumn-27/artex/agent"
+	"github.com/fxinfo24/ARTEX/agent"
 )
 
 // isolationProbeArg is the argv marker of the self-test probe:

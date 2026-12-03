@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/enrich"
-	"github.com/Autumn-27/artex/intercept"
+	"github.com/fxinfo24/ARTEX/enrich"
+	"github.com/fxinfo24/ARTEX/intercept"
 )
 
 // F13: the HTTP probe of the enrich engine connects through the pinned dialer.

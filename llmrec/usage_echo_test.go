@@ -5,7 +5,7 @@ import (
 	"iter"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/fxinfo24/ARTEX/db"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/google/uuid"
 )

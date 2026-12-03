@@ -15,7 +15,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/Autumn-27/artex/agent"
+	"github.com/fxinfo24/ARTEX/agent"
 	"golang.org/x/sys/unix"
 )
 

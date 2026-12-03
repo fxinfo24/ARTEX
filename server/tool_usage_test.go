@@ -8,8 +8,8 @@ import (
 
 	actool "github.com/Autumn-27/norma/tool"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
+	"github.com/fxinfo24/ARTEX/agent"
+	"github.com/fxinfo24/ARTEX/db"
 )
 
 type recordingToolUsage struct {

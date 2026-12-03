@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/llmrec"
+	"github.com/fxinfo24/ARTEX/llmrec"
 	"github.com/Autumn-27/norma/llm"
 )
 

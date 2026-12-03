@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/chatbridge"
-	"github.com/Autumn-27/artex/db"
+	"github.com/fxinfo24/ARTEX/chatbridge"
+	"github.com/fxinfo24/ARTEX/db"
 )
 
 // The inbound chat bridge (issue #5): one long-poll loop per registered
