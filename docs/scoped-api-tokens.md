@@ -89,3 +89,8 @@ actually calls.
   `machine:<name>` for a token, `''` when unknown (rows created before
   attribution, and agent-spawned tasks). `GET /api/tasks/{id}` returns it as
   `created_by`, and the creation log line names the creator too.
+- A token cannot decide the target gate, so the task read also says what is
+  waiting for one: `pending_target_approval` (`"host:port"`, absent when nothing
+  waits) names the target the task is blocked on until an operator approves it.
+  It is read from that task's open `intercept_pending` row, so this added no route
+  and no approval scope — reading it cannot let a credential approve anything.
