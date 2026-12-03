@@ -736,6 +736,26 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 	return result, tx.Commit()
 }
 
+// SetTaskBudget replaces a task's own run-budget caps (0 = inherit the instance
+// setting; a task cap only tightens the instance cap, never raises it). It is the
+// edit counterpart of creation: raising it lets a run that settled on budget be
+// continued, because the next ledger is seeded from llm_usage against these caps.
+func (d *DB) SetTaskBudget(id, tokens, turns int64) (*Task, error) {
+	if tokens < 0 || turns < 0 {
+		return nil, fmt.Errorf("budget_tokens and budget_turns must be >= 0")
+	}
+	task, err := scanTask(d.QueryRow(`UPDATE tasks SET budget_tokens=$2, budget_turns=$3
+WHERE id=$1 AND deleted_at IS NULL
+RETURNING `+taskCols, id, tokens, turns))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return task, nil
+}
+
 // ExtendTaskTimeout increases timeout_seconds and pushes deadline_at forward by
 // addSeconds (or sets deadline_at to now + addSeconds if the task already started).
 func (d *DB) ExtendTaskTimeout(id int64, addSeconds int) (int, *time.Time, error) {

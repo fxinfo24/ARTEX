@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strconv"
 	"testing"
 
 	"github.com/fxinfo24/ARTEX/db"
@@ -59,6 +60,68 @@ func TestTaskBudgetOverTheAPI(t *testing.T) {
 	}
 	if id, _ := body["id"].(string); id != "" {
 		g.cleanupTask(t, id)
+	}
+}
+
+// A run that settled on its budget is not a dead task: the cap can be raised
+// after creation, and the same request can start a fresh run so the task keeps
+// working. The live task carries the new caps too, because the ledger is built
+// from the task, not from the row.
+func TestRaiseTaskBudgetAfterCreation(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{BudgetTokens: 60000, BudgetTurns: 5})
+	path := "/api/tasks/" + task.ID + "/budget"
+
+	code, body := g.do(t, "POST", path, `{"budget_tokens":250000,"budget_turns":9}`)
+	if code != http.StatusOK {
+		t.Fatalf("raise budget: %d %v", code, body)
+	}
+	if got := num(body["budget_tokens"]); got != 250000 {
+		t.Fatalf("response budget_tokens = %v, want 250000", body["budget_tokens"])
+	}
+	if got := num(body["budget_turns"]); got != 9 {
+		t.Fatalf("response budget_turns = %v, want 9", body["budget_turns"])
+	}
+	if body["resumed"] != false {
+		t.Fatalf("a live task must not be revived by a budget raise: %v", body)
+	}
+	if task.BudgetTokens != 250000 || task.BudgetTurns != 9 {
+		t.Fatalf("live task budget = %d/%d, want 250000/9", task.BudgetTokens, task.BudgetTurns)
+	}
+	id, err := strconv.ParseInt(task.ID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := g.m.pg.GetTask(id)
+	if err != nil || row == nil {
+		t.Fatalf("read task row: %v", err)
+	}
+	if row.BudgetTokens != 250000 || row.BudgetTurns != 9 {
+		t.Fatalf("persisted budget = %d/%d, want 250000/9", row.BudgetTokens, row.BudgetTurns)
+	}
+
+	// A settled task continues from the same request instead of staying dead.
+	if won, err := g.m.SetTaskStatusGuarded(task.ID, "timeout", db.EndReasonBudget); err != nil || !won {
+		t.Fatalf("settle task on budget: won=%v err=%v", won, err)
+	}
+	code, body = g.do(t, "POST", path, `{"budget_tokens":500000,"budget_turns":12,"continue":true}`)
+	if code != http.StatusOK {
+		t.Fatalf("raise and continue: %d %v", code, body)
+	}
+	if body["resumed"] != true {
+		t.Fatalf("a terminal task must be revived by continue: %v", body)
+	}
+	if status, _ := body["status"].(string); status == "" || status == "timeout" {
+		t.Fatalf("status after continue = %v, want a live status", body["status"])
+	}
+
+	// A negative cap is a caller bug, not "unlimited": refuse it, and refuse a
+	// body that changes nothing at all.
+	if code, _ := g.do(t, "POST", path, `{"budget_tokens":-1}`); code != http.StatusBadRequest {
+		t.Fatalf("negative budget: code %d, want 400", code)
+	}
+	if code, _ := g.do(t, "POST", path, `{}`); code != http.StatusBadRequest {
+		t.Fatalf("empty budget patch: code %d, want 400", code)
 	}
 }
 

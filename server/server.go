@@ -868,6 +868,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/control", s.control)
 	mux.HandleFunc("POST /api/tasks/{id}/retarget", s.retargetTaskHandler)
 	mux.HandleFunc("POST /api/tasks/{id}/extend", s.extendTaskHandler)
+	mux.HandleFunc("POST /api/tasks/{id}/budget", s.setTaskBudgetHandler) // raise the run budget and optionally start a fresh run
 	mux.HandleFunc("PUT /api/tasks/{id}/llm", s.updateTaskLLMProfiles)
 	mux.HandleFunc("GET /api/tasks/{id}/llm/resolution", s.taskLLMResolutionHandler)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/control", s.controlIntent)
@@ -4853,5 +4854,110 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 		"timeout_seconds":   newTimeout,
 		"deadline_at":       dlUnix,
 		"remaining_seconds": remS,
+	})
+}
+
+// budgetCapText renders one run-budget cap for an activity line: 0 means the
+// dimension inherits the instance setting, which is unlimited when that is unset.
+func budgetCapText(n int64) string {
+	if n <= 0 {
+		return "unlimited"
+	}
+	return strconv.FormatInt(n, 10)
+}
+
+// setTaskBudgetHandler replaces a task's run-budget caps and, with continue,
+// starts a fresh run so a task that settled on its budget can keep working. The
+// cap is not a target: a task's own budget only tightens the instance setting
+// (Engine.budgetFor), so a raise above the instance ceiling has no effect.
+// Without continue the new caps only persist on the row; the next revive (an
+// intent rerun, a manual goal) picks them up.
+func (s *Server) setTaskBudgetHandler(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	t, ok := s.m.Task(id)
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	var req struct {
+		BudgetTokens *int64 `json:"budget_tokens"`
+		BudgetTurns  *int64 `json:"budget_turns"`
+		Continue     bool   `json:"continue"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if req.BudgetTokens == nil && req.BudgetTurns == nil {
+		writeErr(w, 400, "budget_tokens or budget_turns must be provided")
+		return
+	}
+	tokens, turns := t.BudgetTokens, t.BudgetTurns
+	if req.BudgetTokens != nil {
+		if *req.BudgetTokens < 0 {
+			writeErr(w, 400, "budget_tokens must be >= 0 (0 inherits the instance setting)")
+			return
+		}
+		tokens = *req.BudgetTokens
+	}
+	if req.BudgetTurns != nil {
+		if *req.BudgetTurns < 0 {
+			writeErr(w, 400, "budget_turns must be >= 0 (0 inherits the instance setting)")
+			return
+		}
+		turns = *req.BudgetTurns
+	}
+	if s.engine != nil {
+		if !s.engine.beginTaskOperation(id) {
+			writeErr(w, 409, "task is being deleted")
+			return
+		}
+		defer s.engine.decInflight(id)
+	}
+	live, err := s.m.SetTaskBudget(id, tokens, turns)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if live == nil {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	// Drop the cached ledger so the next planner round or worker claim reads the
+	// new caps and re-seeds the spend already recorded for this task.
+	resumed := false
+	if s.engine != nil {
+		s.engine.resetBudget(id)
+	}
+	status := s.resolvedTaskStatus(live)
+	if req.Continue && isTerminalStatus(status) {
+		if _, err := s.admitTask(live, "resume"); err != nil {
+			writeErr(w, 500, "budget saved, but the fresh run did not start: "+err.Error())
+			return
+		}
+		resumed = true
+		status = s.resolvedTaskStatus(live)
+	}
+	if s.engine != nil {
+		summary := fmt.Sprintf("Run budget set to %s tokens / %s turns", budgetCapText(tokens), budgetCapText(turns))
+		if resumed {
+			summary += "; starting a fresh run"
+		}
+		s.engine.emitActivity(live, db.Activity{Worker: "system", Kind: "text", Summary: summary})
+	}
+	budgetLine := ""
+	if s.engine != nil {
+		if ledger := s.engine.budgetFor(live); ledger != nil {
+			budgetLine = ledger.State().Line()
+		}
+	}
+	live.Notify()
+	writeJSON(w, 200, map[string]any{
+		"id":            id,
+		"budget_tokens": live.BudgetTokens,
+		"budget_turns":  live.BudgetTurns,
+		"status":        status,
+		"resumed":       resumed,
+		"budget_line":   budgetLine,
 	})
 }

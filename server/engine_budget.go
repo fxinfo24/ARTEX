@@ -64,6 +64,15 @@ func (e *Engine) seedBudget(taskID string, ledger *agent.BudgetLedger) {
 	log.Printf("[budget] task %s restored %d tokens / %d turns from llm_usage", taskID, tokens, turns)
 }
 
+// resetBudget drops the cached ledger so the next planner round or claim rebuilds
+// it from the task's current caps and re-seeds the spend from llm_usage. It is the
+// budget-raise counterpart of resetSettledRun: the settle state stays untouched,
+// so a running task keeps its current wrap-up (if any) and a terminal task is left
+// to the admission path that clears it.
+func (e *Engine) resetBudget(taskID string) {
+	e.budgets.Delete(taskID)
+}
+
 // budgetStop is the enforcement point of a planner round: it logs the remaining
 // budget and, once no worker can be dispatched any more, starts the forced
 // wrap-up (exactly once: the settle sequence with the budget words) and reports

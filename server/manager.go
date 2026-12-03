@@ -2166,3 +2166,26 @@ func (m *Manager) ExtendTaskTimeout(id string, addSeconds int) (int, int64, erro
 	m.mu.Unlock()
 	return newTimeout, dlUnix, nil
 }
+
+// SetTaskBudget replaces a task's own run-budget caps and mirrors them onto the
+// live Task, so the ledger rebuilt for this task reads the new caps. Returns the
+// live task (nil when the task is gone) after PostgreSQL committed the change.
+func (m *Manager) SetTaskBudget(id string, tokens, turns int64) (*Task, error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || n <= 0 {
+		return nil, nil
+	}
+	updated, err := m.pg.SetTaskBudget(n, tokens, turns)
+	if err != nil || updated == nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	t := m.tasks[id]
+	if t != nil {
+		t.BudgetTokens, t.BudgetTurns = updated.BudgetTokens, updated.BudgetTurns
+	}
+	m.mu.Unlock()
+	return t, nil
+}
