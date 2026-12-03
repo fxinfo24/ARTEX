@@ -256,6 +256,26 @@ func (d *DB) TargetRequestKey(id int64) (string, error) {
 	return key.String, err
 }
 
+// PendingTargetApproval returns the target ("host:port") whose first contact by
+// the task is blocked on an operator decision, and "" when nothing is waiting.
+// taskID is the task registry id as intercept_pending stores it — a text column.
+// The oldest open request is the one reported, because it is the one the gate is
+// actually blocked on; two open requests for one task mean the newer call is
+// already queued behind the first.
+func (d *DB) PendingTargetApproval(taskID string) (string, error) {
+	var key sql.NullString
+	err := d.QueryRow(`SELECT target_key FROM intercept_pending
+WHERE COALESCE(task_id,'')=$1 AND status='pending' AND target_key IS NOT NULL
+ORDER BY created_at, id LIMIT 1`, taskID).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return key.String, nil
+}
+
 // ResolveTargetRequest settles an open target request with a human decision, in
 // one transaction. Allowed pins the addresses the request displayed: the active
 // pin of the same key, if any, becomes superseded and a new version holds its

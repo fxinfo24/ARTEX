@@ -71,6 +71,12 @@ type TaskDTO struct {
 	// attributable when the task is read back: "ARTEX" for the operator
 	// session, "machine:<token name>" for a scoped credential.
 	CreatedBy string `json:"created_by,omitempty"`
+	// PendingTargetApproval is the target ("host:port") whose first contact this
+	// task is blocked on, waiting for an operator decision; empty when nothing is
+	// waiting. A caller with a machine credential cannot approve anything, so it
+	// reads this instead of waiting out the gate's bound and reporting the run as
+	// a failure it was not.
+	PendingTargetApproval string `json:"pending_target_approval,omitempty"`
 }
 
 // FindingSeverityDTO is the per-severity finding count shown in the task list (critical/high/medium/low).

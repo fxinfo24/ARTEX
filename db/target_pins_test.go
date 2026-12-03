@@ -1091,3 +1091,45 @@ func TestLogTargetDecision(t *testing.T) {
 		t.Fatal("a decision without a scope was accepted")
 	}
 }
+
+// A pending target approval is the one thing a caller without the operator
+// session can report: the task read names the target while the decision is open,
+// and stops naming it once the decision is taken. A classic tool ask is not a
+// target approval and must never be reported as one.
+func TestPendingTargetApprovalFollowsTheOpenRequest(t *testing.T) {
+	d := openTargetDB(t)
+	task := targetTask(t, d, TaskCreateOptions{})
+	taskID := strconv.FormatInt(task.ID, 10)
+	scope := TargetScopeRef{TaskID: task.ID}
+
+	if got, err := d.PendingTargetApproval(taskID); err != nil || got != "" {
+		t.Fatalf("before any request: got %q, %v; want empty", got, err)
+	}
+
+	// A classic ask carries no target_key, so it is not a target approval.
+	if _, err := d.CreateInterceptPending(0, 0, taskID, "planner", "run_tool", []byte("{}"), "classic ask"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.PendingTargetApproval(taskID); err != nil || got != "" {
+		t.Fatalf("classic ask reported as a target approval: %q, %v", got, err)
+	}
+
+	id, _ := openTargetRequest(t, d, scope, "pending.example.com", 443, "203.0.113.9")
+	got, err := d.PendingTargetApproval(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := TargetKey("pending.example.com", 443); got != want {
+		t.Fatalf("pending approval = %q, want %q", got, want)
+	}
+	if got, err := d.PendingTargetApproval(strconv.FormatInt(task.ID+999999, 10)); err != nil || got != "" {
+		t.Fatalf("another task reported %q, %v; want empty", got, err)
+	}
+
+	if _, ok, err := d.ResolveTargetRequest(id, true, "ARTEX", "127.0.0.1"); err != nil || !ok {
+		t.Fatalf("approve the request: ok=%v err=%v", ok, err)
+	}
+	if got, err := d.PendingTargetApproval(taskID); err != nil || got != "" {
+		t.Fatalf("after the decision: got %q, %v; want empty", got, err)
+	}
+}

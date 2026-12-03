@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fxinfo24/ARTEX/db"
 )
@@ -217,5 +218,65 @@ func TestAPITokenSecretIsReturnedOnce(t *testing.T) {
 	scopes, _ := body["scopes"].([]any)
 	if len(scopes) == 0 {
 		t.Fatalf("list response does not advertise the grantable scopes: %v", body)
+	}
+}
+
+// A dispatcher cannot approve a target, so the task read has to say what is
+// waiting instead of leaving it to guess from a bound that later expires: the
+// field names the target while the decision is open and is absent after it.
+func TestTaskReadNamesAPendingTargetApproval(t *testing.T) {
+	g := newGateServer(t)
+	secret := g.machineToken(t, "aegis-approval", db.ScopeTasksCreate, db.ScopeTasksRead)
+
+	code, body := g.as(t, secret, "POST", "/api/tasks", `{"description":"dispatch","goal":"`+gateTestGoal+`","target_gate":true}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create task: %d %v", code, body)
+	}
+	id, _ := body["id"].(string)
+	if id == "" {
+		t.Fatalf("no task id in %v", body)
+	}
+	g.cleanupTask(t, id)
+	taskID, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = g.m.pg.Exec(`DELETE FROM intercept_pending WHERE task_id=$1`, id)
+		_, _ = g.m.pg.Exec(`DELETE FROM target_pins WHERE task_id=$1`, taskID)
+	})
+
+	if code, body := g.as(t, secret, "GET", "/api/tasks/"+id, ""); code != http.StatusOK || body["pending_target_approval"] != nil {
+		t.Fatalf("before any request: %d %v", code, body)
+	}
+
+	requestID, _, err := g.m.pg.FindOrCreateTargetRequest(db.TargetRequest{
+		Scope: db.TargetScopeRef{TaskID: taskID}, Host: "pending.example.com", Port: 443,
+		AgentName: "worker", ToolName: "WebFetch", Reason: "target is not approved",
+		Audit: &db.InterceptAudit{
+			Correlation: "unavailable", InitialAction: "ask", ExecutionStatus: "not_started",
+			Targets: []db.InterceptTarget{{Host: "pending.example.com", Port: 443, Kind: "domain",
+				ResolvedIPs: []string{"203.0.113.9"}, Resolver: "system", ResolvedAt: time.Now().UTC(),
+				Reason: "no_pin", Outcome: "requested"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	code, body = g.as(t, secret, "GET", "/api/tasks/"+id, "")
+	if code != http.StatusOK {
+		t.Fatalf("read task while a decision is open: %d %v", code, body)
+	}
+	if got := body["pending_target_approval"]; got != "pending.example.com:443" {
+		t.Fatalf("pending_target_approval=%v, want pending.example.com:443", got)
+	}
+
+	if _, ok, err := g.m.pg.ResolveTargetRequest(requestID, false, "ARTEX", "127.0.0.1"); err != nil || !ok {
+		t.Fatalf("deny the request: ok=%v err=%v", ok, err)
+	}
+	code, body = g.as(t, secret, "GET", "/api/tasks/"+id, "")
+	if code != http.StatusOK || body["pending_target_approval"] != nil {
+		t.Fatalf("after the decision: %d %v", code, body)
 	}
 }

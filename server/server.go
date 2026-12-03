@@ -2173,6 +2173,14 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	blocker, _ := s.m.PG().TaskArchiveBlocker(taskID)
 	applyTaskArchiveBlockerID(&dto, blocker)
+	// Best effort too, and a failed read reports nothing waiting rather than
+	// claiming a decision is needed: a caller that cannot approve anything then
+	// falls back to waiting, which is what it did before this field existed.
+	if pending, err := s.m.PG().PendingTargetApproval(t.ID); err != nil {
+		log.Printf("[tasks] pending target approval query failed for %s — reporting none: %v", t.ID, err)
+	} else {
+		dto.PendingTargetApproval = pending
+	}
 	writeJSON(w, 200, dto)
 }
 
