@@ -85,6 +85,16 @@ Plan a short maintenance window for either rotation.
 - `scripts/verify.sh` — reproduces the CI checks locally (gofmt, build, vet, tests,
   web type-check and unit tests, shellcheck, python checks). `--full` adds `-race` and
   the web static build; `--go-only` / `--web-only` narrow the run.
+- `scripts/verify-llm-pacing.sh [minutes] [min_gap_seconds]` — reads the provider's call
+  spacing out of `llm_usage` and exits non-zero if two calls started closer than the
+  required interval (default 60 minutes, 3.1 s), if nothing was recorded, or if every call
+  failed. Use it after a free-tier window reopens (e.g. the daily reset at 00:00 UTC) to
+  tell "the quota is back" apart from "pacing is broken". Measure the request start, not
+  `ts`: `ts` is written at completion, so the distance between two `ts` values is the
+  interval minus the difference in durations and reads as a violation whenever the earlier
+  call was slower — on one 463-call window, `ts` gaps showed 122 violations where the real
+  start-to-start gaps were all at or above 3.118 s. `llm_usage.started_at` (migration 0020)
+  records the start; rows older than it are recovered as `ts - latency_ms`.
 - `./scripts/backup.sh --help` — backup options.
 
 When Postgres is not configured, database-dependent tests skip themselves; that is

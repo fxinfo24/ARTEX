@@ -36,7 +36,7 @@ numbered migrations from `db/migrations/*.sql`, recording name + SHA-256 in
 | `intercept` | Approval gate | Judge, argv grammar, target gate, pins, risk scoring (a `PreToolUse` hook) |
 | `guard` | Hook wiring | Binds `intercept` decisions into Norma's hook registry; `NewTargetOnly` for planner/mainagent |
 | `egress` | Noise governor | Per-host token bucket, jitter, concurrency caps, 429/503 backoff; default profile is strict passthrough |
-| `llmpool` / `llmrec` | Provider pool / recorder | Rotation, health, usage + raw wire capture |
+| `llmpool` / `llmrec` | Provider pool / recorder | Rotation, health, usage + raw wire capture. Pacing is `server/llm_pace.go` (per credential, not per profile) |
 | `mcphttp` | MCP client | HTTP/SSE transport for configured MCP servers |
 | `notify` | Outbound notifications | Email, webhook, Telegram, Feishu, DingTalk with masking and SSRF guards |
 | `report` | Deliverables | Markdown, CSV and JSON rendering of findings |
@@ -109,6 +109,14 @@ pages; `/api/*` keeps its own `requireAuth` 401.
   addresses.
 - **ADR-003 — AES-GCM with per-column AAD.** Sealed values are bound to their table and
   column (and settings to their key), so a ciphertext cannot be moved to another field.
+- **ADR-004 — One wrapper owns pacing and retries.** Provider libraries are built with
+  their own retries off (`ConnectAttempts = -1`) and `server/llm_pace.go` replays instead,
+  so a refusal is counted once, spaced by the paced interval, and visible in the log.
+  Pacing state is keyed by credential (host + API-key hash): the quota belongs to the key,
+  so a second profile on the same key must not get a second allowance. A refusal that names
+  a window longer than any retry could wait out (> `paceLongestReset`) is a *hold with a
+  deadline*: retry ladders treat it as terminal, and the compactor parks until that instant
+  rather than replaying a daily 429 once per block.
 
 ## 7. Where to look next
 
