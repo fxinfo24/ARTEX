@@ -35,15 +35,29 @@ func TestAdmissionPersistsRunningStatus(t *testing.T) {
 	}
 }
 
-// Recovery is what starts a restored task's engine, so it also has to record the run:
-// otherwise a task that survived a restart keeps saying "created" while it works, which
-// is the state that made a resumed task look frozen.
+// Recovery starts the engine of an admitted task, so it also has to record the run:
+// otherwise a task that survived a restart keeps saying "created" while it works,
+// which is the state that made a resumed task look frozen.
 func TestRecoveryRecordsResumedRuns(t *testing.T) {
 	g := newGateServer(t)
 	task := g.newTask(t, db.TaskCreateOptions{})
+	if err := g.m.SetTaskRunning(task.ID); err != nil {
+		t.Fatal(err)
+	}
 	g.s.restoreTaskRuntimes()
 	if got := g.rowStatus(t, task.ID); got != "running" {
 		t.Fatalf("persisted status after recovery = %q, want running", got)
+	}
+}
+
+// The other half of that rule: a task nobody admitted was never started, so a
+// restart must leave it alone instead of spending a run the operator never asked for.
+func TestRecoveryLeavesUnadmittedTasksAlone(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{})
+	g.s.restoreTaskRuntimes()
+	if got := g.rowStatus(t, task.ID); got != "created" {
+		t.Fatalf("persisted status after recovery = %q, want created (never admitted)", got)
 	}
 }
 

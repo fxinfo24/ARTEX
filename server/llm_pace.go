@@ -1,17 +1,22 @@
 package server
 
-// A provider only publishes its request budget after it has refused a request:
-// a 429 body carries X-RateLimit-Limit / X-RateLimit-Reset (OpenRouter's free
-// tier reports "20 requests/minute" that way). Nothing in the request path read
-// those numbers, so every caller kept bursting at full speed and the retry loop
-// replayed into the window it had just spent — "pre-commit stream failure,
-// retrying on the same provider after 500ms" against a per-minute limit.
+// A provider publishes its request budget in two places: its documentation, and
+// a 429 body (X-RateLimit-Limit / X-RateLimit-Reset plus limit_source). Nothing
+// in the request path read either, so a task run burst at full speed and the
+// retry loop replayed into the window it had just spent — "pre-commit stream
+// failure, retrying on the same provider after 500ms" against a per-minute
+// limit.
 //
-// llmPacer turns that refusal into a schedule. Once a limit is known for a
-// profile, the next request may start only interval after the previous one
-// started, and a reset pushes the whole schedule past the window the provider
-// named. Until a limit is learned nothing waits: pacing is not guessed from the
-// model name, it comes from the provider's own answer.
+// llmPacer turns that into a schedule. Once a limit is known for a budget, the
+// next request may start only interval after the previous one started, and a
+// reset pushes the whole schedule past the window the provider named.
+//
+// The pacer owns retries as well. A provider library retry is invisible: it
+// happens inside one Stream call, after the refusal, before the caller can
+// learn anything, and each attempt spends the budget again. So the library is
+// built with its own retries off (server.go) and pacedProvider replays here
+// instead, where a refusal first teaches the pacer and the next attempt waits
+// for the window rather than re-entering it.
 
 import (
 	"context"
@@ -49,6 +54,18 @@ const (
 	paceShortestInterval = 250 * time.Millisecond
 	paceLongestInterval  = 30 * time.Second
 	paceLongestReset     = 2 * time.Minute
+)
+
+// OpenRouter documents one per-minute free-tier allowance for every account —
+// "up to 20 requests per minute" on model IDs ending in :free, whatever credits
+// the account has bought — and states that successful responses carry no
+// X-RateLimit-* headers, so a limit cannot be read before the first refusal. The
+// suffix is an exact marker rather than an inference, so pacing starts from the
+// documented number and a refusal still overrides it. See
+// https://openrouter.ai/docs/api_reference/limits.
+const (
+	freeTierModelSuffix = ":free"
+	freeTierRequestsPer = 20
 )
 
 var (
@@ -96,20 +113,26 @@ func paceIdentity(baseURL, apiKey string) string {
 	return host + "/" + hex.EncodeToString(sum[:4])
 }
 
-// seed records a limit the operator declared (a profile's rate_per_minute) or an
-// earlier refusal taught us. It never overrides a cadence already in force.
-func (p *llmPacer) seed(key string, rpm float64) {
+// seed records a limit the operator declared (a profile's rate_per_minute), the
+// documented free-tier allowance, or one an earlier refusal persisted. It never
+// overrides a cadence already in force. The source is logged once per budget so
+// pacing being in force is visible before the first call.
+func (p *llmPacer) seed(key string, rpm float64, source string) {
 	if p == nil || rpm <= 0 {
 		return
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	st := p.stateLocked(key)
 	if st.interval > 0 {
+		p.mu.Unlock()
 		return
 	}
 	st.rpm = rpm
 	st.interval = clampInterval(time.Duration(math.Ceil(float64(time.Minute) / rpm * paceMargin)))
+	interval := st.interval
+	p.mu.Unlock()
+	log.Printf("[llm-pace] %s: pacing at %s requests/minute (%s), spacing calls %v apart",
+		key, formatCount(rpm), source, interval)
 }
 
 // knownLimit reports the cadence in force for a budget, consulting persistence
@@ -136,7 +159,7 @@ func (p *llmPacer) knownLimit(key string) float64 {
 	if !ok || rpm <= 0 {
 		return 0
 	}
-	p.seed(key, rpm)
+	p.seed(key, rpm, "remembered from an earlier refusal")
 	return rpm
 }
 
@@ -213,6 +236,13 @@ func (p *llmPacer) observe(key string, err error) {
 		st.interval = clampInterval(time.Duration(math.Ceil(float64(time.Minute) / limit * paceMargin)))
 		learned = before != st.interval
 	}
+	// The refused request spent its slot, so the next one keeps the full spacing
+	// even when the reset is nearer than one interval.
+	if st.interval > 0 {
+		if at := time.Now().Add(st.interval); at.After(st.next) {
+			st.next = at
+		}
+	}
 	// A reset hours away is a quota refill, not a window this pacer may sit on.
 	if !reset.IsZero() && time.Until(reset) < paceLongestReset {
 		if at := reset.Add(paceResetSlack); at.After(st.next) {
@@ -237,11 +267,16 @@ func (p *llmPacer) observe(key string, err error) {
 // budget, whose reset is hours away and whose "limit" says nothing about how far
 // apart two calls may be. Refusals that name no window, and plain 5xx, are left
 // alone entirely.
-func paceFromMessage(msg string) (limit float64, reset time.Time, ok bool) {
+// rateLimitRefusal reports whether a message is a provider refusing on request
+// count (as opposed to a transport or server fault).
+func rateLimitRefusal(msg string) bool {
 	lower := strings.ToLower(msg)
-	rateLimited := strings.Contains(lower, "429") || strings.Contains(lower, "rate limit") ||
+	return strings.Contains(lower, "429") || strings.Contains(lower, "rate limit") ||
 		strings.Contains(lower, "too many requests") || strings.Contains(lower, "free-models-per-")
-	if !rateLimited || (pacePerDayTag.MatchString(msg) && !pacePerMinuteTag.MatchString(msg)) {
+}
+
+func paceFromMessage(msg string) (limit float64, reset time.Time, ok bool) {
+	if !rateLimitRefusal(msg) || (pacePerDayTag.MatchString(msg) && !pacePerMinuteTag.MatchString(msg)) {
 		return 0, time.Time{}, false
 	}
 	if !pacePerMinuteTag.MatchString(msg) {
@@ -276,25 +311,104 @@ func formatCount(n float64) string {
 	return strconv.FormatFloat(n, 'f', -1, 64)
 }
 
-// pacedProvider applies an llmPacer to one provider. It sits outside the usage
-// recorder so the recorded latency stays the provider's, not ours.
+// paceRetry is the replay ladder the pacer runs in place of the provider
+// library's, so every attempt is visible here: a refusal is learned from before
+// the next one starts, and a rate-limited attempt waits for the window instead
+// of spending it again.
+type paceRetry struct {
+	attempts int // replays after the first attempt; 0 = no replay
+	backoff  func(attempt int) time.Duration
+}
+
+// paceRetryFromConfig translates a profile's connect policy (0 = default 3,
+// negative = off) into the ladder the wrapper runs. The default ladder matches
+// the provider library's: 0.5s, 1s, 2s… capped at 8s.
+func paceRetryFromConfig(r agent.RetryConfig) paceRetry {
+	n := r.ConnectAttempts
+	switch {
+	case n < 0:
+		n = 0
+	case n == 0:
+		n = 3
+	}
+	if r.ConnectInterval > 0 {
+		fixed := r.ConnectInterval
+		return paceRetry{attempts: n, backoff: func(int) time.Duration { return fixed }}
+	}
+	return paceRetry{attempts: n, backoff: func(attempt int) time.Duration {
+		return min(500*time.Millisecond<<attempt, 8*time.Second)
+	}}
+}
+
+// pacedProvider applies an llmPacer to one provider and owns its retries. It
+// sits outside the usage recorder so the recorded latency stays the provider's,
+// not ours.
 type pacedProvider struct {
 	inner llm.Provider
 	pace  *llmPacer
 	key   string
+	retry paceRetry
+}
+
+// replayWorthwhile reports whether a failed attempt may be retried. A refusal the
+// pacer scheduled a wait for is worth replaying after the window; a refusal it
+// cannot wait out (an exhausted daily quota) is not — replaying it 500ms later
+// spends the window again and fails the same way, so it belongs to failover.
+func replayWorthwhile(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	if _, _, paceable := paceFromMessage(msg); paceable {
+		return true
+	}
+	return !rateLimitRefusal(msg)
+}
+
+// pacedWait reports whether the pacer already scheduled a wait for err, so the
+// retry must not add a blind backoff on top.
+func pacedWait(err error) bool {
+	if err == nil {
+		return false
+	}
+	_, _, ok := paceFromMessage(err.Error())
+	return ok
 }
 
 func (p pacedProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	return func(yield func(llm.StreamEvent, error) bool) {
-		if err := p.pace.wait(ctx, p.key); err != nil {
-			yield(llm.StreamEvent{}, err)
-			return
-		}
-		for event, err := range p.inner.Stream(ctx, req) {
-			if err != nil {
-				p.pace.observe(p.key, err)
+		for attempt := 0; ; attempt++ {
+			if err := p.pace.wait(ctx, p.key); err != nil {
+				yield(llm.StreamEvent{}, err)
+				return
 			}
-			if !yield(event, err) {
+			committed := false
+			var attemptErr error
+			var errEvent llm.StreamEvent
+			for event, err := range p.inner.Stream(ctx, req) {
+				if err != nil {
+					attemptErr, errEvent = err, event // keep the event the provider carried
+					break
+				}
+				if streamEventCommitsOutput(event) {
+					committed = true // output reached the caller; replaying would duplicate it
+				}
+				if !yield(event, nil) {
+					return
+				}
+			}
+			if attemptErr == nil {
+				return
+			}
+			p.pace.observe(p.key, attemptErr)
+			if committed || ctx.Err() != nil || attempt >= p.retry.attempts ||
+				!isRetryableStreamError(attemptErr) || !replayWorthwhile(attemptErr) {
+				yield(errEvent, attemptErr)
+				return
+			}
+			// A refusal already set the schedule; anything else backs off here.
+			if !pacedWait(attemptErr) && sleepCtx(ctx, p.retry.backoff(attempt)) {
+				yield(llm.StreamEvent{}, ctx.Err())
 				return
 			}
 		}
@@ -302,45 +416,61 @@ func (p pacedProvider) Stream(ctx context.Context, req llm.CompletionRequest) it
 }
 
 func (p pacedProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-	if err := p.pace.wait(ctx, p.key); err != nil {
-		return llm.Message{}, "", llm.Usage{}, err
+	for attempt := 0; ; attempt++ {
+		if err := p.pace.wait(ctx, p.key); err != nil {
+			return llm.Message{}, "", llm.Usage{}, err
+		}
+		msg, raw, usage, err := p.inner.Complete(ctx, req)
+		if err == nil {
+			return msg, raw, usage, nil
+		}
+		p.pace.observe(p.key, err)
+		if ctx.Err() != nil || attempt >= p.retry.attempts ||
+			!isRetryableStreamError(err) || !replayWorthwhile(err) {
+			return llm.Message{}, "", llm.Usage{}, err
+		}
+		if !pacedWait(err) && sleepCtx(ctx, p.retry.backoff(attempt)) {
+			return llm.Message{}, "", llm.Usage{}, ctx.Err()
+		}
 	}
-	msg, raw, usage, err := p.inner.Complete(ctx, req)
-	p.pace.observe(p.key, err)
-	return msg, raw, usage, err
 }
 
 // paceProvider wraps prov with this server's pacer under a budget key. A nil
 // pacer leaves the provider untouched.
-func (s *Server) paceProvider(prov llm.Provider, key string) llm.Provider {
+func (s *Server) paceProvider(prov llm.Provider, key string, retry paceRetry) llm.Provider {
 	if s.llmPace == nil || prov == nil {
 		return prov
 	}
-	return pacedProvider{inner: prov, pace: s.llmPace, key: key}
+	return pacedProvider{inner: prov, pace: s.llmPace, key: key, retry: retry}
 }
 
-// preparePace returns the budget key for cfg and aligns the profile's retry
-// policy with what is already known about that budget:
-//   - a rate_per_minute the operator declared seeds the schedule before any call;
-//   - a cadence an earlier refusal persisted seeds it after a restart;
-//   - once a cadence is in force, the provider library's pre-stream retries are
-//     turned off. Replaying a refused request 500ms later lands in the same
-//     per-minute window, so each retry spends more of the budget that is already
-//     gone; the pacer waits for the reset and the server's own same-provider
-//     retry owns the replay instead.
-func (s *Server) preparePace(cfg *agent.Config) string {
+// preparePace works out the budget cfg spends and what is already known about
+// it, in this order:
+//  1. a rate_per_minute the operator declared on the profile;
+//  2. the documented free-tier allowance for a :free model (see above);
+//  3. a cadence an earlier refusal persisted, so a restart starts paced.
+//
+// It also returns the retry ladder the wrapper should run, because the library's
+// own retries are built off (see prepareInner).
+func (s *Server) preparePace(cfg *agent.Config) (string, paceRetry) {
 	key := paceIdentity(cfg.BaseURL, cfg.APIKey)
+	retry := paceRetryFromConfig(cfg.Retry)
 	if s.llmPace == nil {
-		return key
+		return key, retry
 	}
-	s.llmPace.seed(key, cfg.RatePerMinute)
-	rpm := s.llmPace.knownLimit(key)
-	if rpm > 0 {
-		cfg.Retry.ConnectAttempts = -1
-		log.Printf("[llm-pace] %s: pacing at %s requests/minute, provider retries off (a replayed 429 spends the same window)",
-			key, formatCount(rpm))
+	s.llmPace.seed(key, cfg.RatePerMinute, "declared by the profile")
+	if strings.HasSuffix(cfg.Model, freeTierModelSuffix) {
+		s.llmPace.seed(key, freeTierRequestsPer, "documented free-tier allowance for :free models")
 	}
-	return key
+	s.llmPace.knownLimit(key)
+	return key, retry
+}
+
+// prepareInner is the provider build that pairs with preparePace: the library
+// must not run a retry ladder of its own, because a replay it makes is invisible
+// to the pacer and lands inside the window the refusal just spent.
+func prepareInner(cfg *agent.Config) {
+	cfg.Retry.ConnectAttempts = -1
 }
 
 // paceKeySetting is the settings row remembering one budget's learned cadence.

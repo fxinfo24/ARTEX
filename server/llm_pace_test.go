@@ -149,7 +149,7 @@ func TestPaceIdentityGroupsProfilesByCredential(t *testing.T) {
 
 func TestPacerSeedsADeclaredRate(t *testing.T) {
 	p := newTestPacer()
-	p.seed(testBudget, 20)
+	p.seed(testBudget, 20, "test")
 	start := time.Now()
 	if err := p.wait(context.Background(), testBudget); err != nil {
 		t.Fatal(err)
@@ -195,37 +195,73 @@ func TestPacerRemembersALimitAcrossRestarts(t *testing.T) {
 	}
 }
 
-// Once a cadence is in force, the library's blind pre-stream retries must be off:
-// a retry 500ms later spends the same per-minute window again.
-func TestPreparePaceTurnsProviderRetriesOff(t *testing.T) {
+// A :free model carries the documented 20/minute allowance, so pacing starts
+// before the first call instead of after the first refusal. A paid model gets
+// nothing: no documentation, no guess.
+func TestPreparePaceSeedsTheDocumentedFreeTierLimit(t *testing.T) {
 	s := &Server{llmPace: newTestPacer()}
-	cfg := agent.Config{APIKey: "sk-or-v1-k", RatePerMinute: 20}
-	key := s.preparePace(&cfg)
-	if key != paceIdentity(cfg.BaseURL, cfg.APIKey) {
+	free := agent.Config{APIKey: "sk-or-v1-k", Model: "nvidia/nemotron-3.5-lightning:free"}
+	key, retry := s.preparePace(&free)
+	if key != paceIdentity(free.BaseURL, free.APIKey) {
 		t.Fatalf("preparePace key = %q", key)
 	}
-	if cfg.Retry.ConnectAttempts != -1 {
-		t.Fatalf("ConnectAttempts = %d, want -1 (disabled) once paced", cfg.Retry.ConnectAttempts)
+	if got := s.llmPace.knownLimit(key); got != 20 {
+		t.Fatalf("free model seeded at %v requests/minute, want 20", got)
+	}
+	if interval := s.llmPace.intervalFor(key); interval < 3*time.Second {
+		t.Fatalf("free model interval = %v, want ~3.15s", interval)
+	}
+	if retry.attempts != 3 {
+		t.Fatalf("default retry ladder = %d attempts, want the library default of 3", retry.attempts)
 	}
 
-	unknown := agent.Config{APIKey: "sk-or-v1-unpaced"}
-	if got := s.preparePace(&unknown); got == "" {
-		t.Fatal("preparePace returned no budget key")
+	paid := agent.Config{APIKey: "sk-or-v1-paid", Model: "openai/gpt-5.1"}
+	paidKey, _ := s.preparePace(&paid)
+	if got := s.llmPace.knownLimit(paidKey); got != 0 {
+		t.Fatalf("paid model seeded at %v requests/minute from no evidence", got)
 	}
-	if unknown.Retry.ConnectAttempts != 0 {
-		t.Fatalf("unpaced profile had retries changed to %d", unknown.Retry.ConnectAttempts)
+
+	// The library must not run a ladder of its own next to the wrapper's.
+	cfg := agent.Config{}
+	prepareInner(&cfg)
+	if cfg.Retry.ConnectAttempts != -1 {
+		t.Fatalf("prepareInner left the library retries at %d, want -1", cfg.Retry.ConnectAttempts)
+	}
+}
+
+func TestRetryLadderFollowsTheProfilePolicy(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  agent.RetryConfig
+		want int
+	}{
+		{"default", agent.RetryConfig{}, 3},
+		{"explicit", agent.RetryConfig{ConnectAttempts: 5}, 5},
+		{"off", agent.RetryConfig{ConnectAttempts: -1}, 0},
+	}
+	for _, c := range cases {
+		if got := paceRetryFromConfig(c.cfg).attempts; got != c.want {
+			t.Fatalf("%s: attempts = %d, want %d", c.name, got, c.want)
+		}
+	}
+	fixed := paceRetryFromConfig(agent.RetryConfig{ConnectAttempts: 2, ConnectInterval: 20 * time.Millisecond})
+	if got := fixed.backoff(3); got != 20*time.Millisecond {
+		t.Fatalf("fixed interval backoff = %v, want 20ms", got)
+	}
+	ladder := paceRetryFromConfig(agent.RetryConfig{})
+	if got := ladder.backoff(2); got != 2*time.Second {
+		t.Fatalf("ladder backoff(2) = %v, want 2s (the library's 0.5/1/2s)", got)
 	}
 }
 
 func TestPacedProviderSpacesConcurrentCallsAndRecordsTheRefusal(t *testing.T) {
 	p := newTestPacer()
-	fake := &scriptedProvider{errors: []error{errors.New(perMinuteRefusal(60, time.Now()))}}
-	paced := pacedProvider{inner: fake, pace: p, key: testBudget}
+	fake := &callsProvider{}
+	paced := pacedProvider{inner: fake, pace: p, key: testBudget, retry: paceRetry{attempts: 3}}
+	// The provider refuses once; the wrapper learns the cadence and replays.
+	p.observe(testBudget, errors.New(perMinuteRefusal(60, time.Now())))
 
 	ctx := context.Background()
-	if _, _, _, err := paced.Complete(ctx, llm.CompletionRequest{}); err == nil {
-		t.Fatal("first call should surface the refusal")
-	}
 	var wg sync.WaitGroup
 	starts := make(chan time.Time, 2)
 	for range 2 {
@@ -246,7 +282,7 @@ func TestPacedProviderSpacesConcurrentCallsAndRecordsTheRefusal(t *testing.T) {
 	}
 	// 60 requests/minute: the second concurrent call cannot start with the first.
 	if gap := got[0].Sub(got[1]); gap > -500*time.Millisecond && gap < 500*time.Millisecond {
-		t.Fatalf("concurrent calls started %v apart after a learned limit", gap)
+		t.Fatalf("concurrent calls started %v apart after a known limit", gap)
 	}
 }
 
@@ -315,5 +351,156 @@ func TestPacedLimitIsRememberedInSettings(t *testing.T) {
 	}
 	if interval := restarted.intervalFor(key); interval < 3*time.Second {
 		t.Fatalf("restarted interval = %v, want ~3.15s before the first call", interval)
+	}
+}
+
+// callsProvider counts attempts and returns scripted outcomes.
+type callsProvider struct {
+	mu      sync.Mutex
+	calls   int
+	results []error // per attempt; nil = success
+	events  []llm.StreamEvent
+	partial []bool // per attempt: deliver events before the error
+}
+
+func (c *callsProvider) next() (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := c.calls
+	c.calls++
+	if n < len(c.results) {
+		return n, c.results[n]
+	}
+	return n, nil
+}
+
+func (c *callsProvider) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls
+}
+
+func (c *callsProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {
+		n, err := c.next()
+		if n < len(c.partial) && c.partial[n] {
+			for _, ev := range c.events {
+				if !yield(ev, nil) {
+					return
+				}
+			}
+		}
+		if err != nil {
+			yield(llm.StreamEvent{}, err)
+			return
+		}
+		for _, ev := range c.events {
+			if !yield(ev, nil) {
+				return
+			}
+		}
+	}
+}
+
+func (c *callsProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	_, err := c.next()
+	return llm.Message{}, "", llm.Usage{}, err
+}
+
+func drain(t *testing.T, seq iter.Seq2[llm.StreamEvent, error]) error {
+	t.Helper()
+	var last error
+	for _, err := range seq {
+		if err != nil {
+			last = err
+		}
+	}
+	return last
+}
+
+// A transient failure must still be retried now that the wrapper owns the
+// ladder — the pacing change must not quietly remove resilience.
+func TestWrapperRetriesTransientFailures(t *testing.T) {
+	p := newTestPacer()
+	fake := &callsProvider{results: []error{
+		errors.New(`openai: status 503: {"error":{"message":"overloaded"}}`),
+		errors.New(`openai: status 500: {"error":{"message":"internal"}}`),
+	}}
+	paced := pacedProvider{inner: fake, pace: p, key: testBudget,
+		retry: paceRetryFromConfig(agent.RetryConfig{ConnectAttempts: 3, ConnectInterval: 10 * time.Millisecond})}
+
+	if err := drain(t, paced.Stream(context.Background(), llm.CompletionRequest{})); err != nil {
+		t.Fatalf("stream failed after retries: %v", err)
+	}
+	if fake.count() != 3 {
+		t.Fatalf("attempt count = %d, want 3 (two failures then success)", fake.count())
+	}
+
+	// One replay then give up: two attempts, and the error is not swallowed.
+	done := &callsProvider{results: []error{
+		errors.New(`openai: status 502: bad gateway`),
+		errors.New(`openai: status 502: bad gateway`),
+	}}
+	paced = pacedProvider{inner: done, pace: p, key: testBudget,
+		retry: paceRetryFromConfig(agent.RetryConfig{ConnectAttempts: 1, ConnectInterval: 10 * time.Millisecond})}
+	if _, _, _, err := paced.Complete(context.Background(), llm.CompletionRequest{}); err == nil {
+		t.Fatal("Complete swallowed the failure")
+	}
+	if done.count() != 2 {
+		t.Fatalf("Complete attempt count = %d, want 2 (non-streaming keeps its ladder)", done.count())
+	}
+}
+
+// A refusal is learned before the replay, and the replay waits for the window
+// instead of landing 500ms later inside it.
+func TestWrapperWaitsForTheWindowBeforeReplayingARefusal(t *testing.T) {
+	p := newTestPacer()
+	fake := &callsProvider{results: []error{
+		errors.New(perMinuteRefusal(60, time.Now().Add(150*time.Millisecond))),
+	}}
+	paced := pacedProvider{inner: fake, pace: p, key: testBudget, retry: paceRetry{attempts: 3}}
+
+	start := time.Now()
+	if err := drain(t, paced.Stream(context.Background(), llm.CompletionRequest{})); err != nil {
+		t.Fatalf("stream failed: %v", err)
+	}
+	elapsed := time.Since(start)
+	if fake.count() != 2 {
+		t.Fatalf("attempt count = %d, want 2 (refusal then replay)", fake.count())
+	}
+	// 60/min = 1.05s spacing, and the replay must not be the library's 500ms.
+	if elapsed < time.Second {
+		t.Fatalf("replay started after %v, want it held for the window (~1.05s)", elapsed)
+	}
+}
+
+// Once tokens reached the caller, a replay would duplicate output: the error goes
+// up instead, exactly as before.
+func TestWrapperDoesNotReplayAfterOutputIsCommitted(t *testing.T) {
+	p := newTestPacer()
+	fake := &callsProvider{
+		results: []error{errors.New(`openai: status 502: bad gateway`)},
+		events:  []llm.StreamEvent{{Type: llm.SETextDelta, Text: "partial"}},
+		partial: []bool{true},
+	}
+	paced := pacedProvider{inner: fake, pace: p, key: testBudget, retry: paceRetry{attempts: 3}}
+	if err := drain(t, paced.Stream(context.Background(), llm.CompletionRequest{})); err == nil {
+		t.Fatal("committed stream error was swallowed")
+	}
+	if fake.count() != 1 {
+		t.Fatalf("attempt count = %d, want 1 (no replay after output)", fake.count())
+	}
+}
+
+// A quota refusal is not a cadence problem: the ladder must not replay it.
+func TestWrapperDoesNotReplayAQuotaRefusal(t *testing.T) {
+	p := newTestPacer()
+	fake := &callsProvider{results: []error{errors.New(dailyRefusal())}}
+	paced := pacedProvider{inner: fake, pace: p, key: testBudget, retry: paceRetry{attempts: 3}}
+	if err := drain(t, paced.Stream(context.Background(), llm.CompletionRequest{})); err == nil {
+		t.Fatal("daily refusal was swallowed")
+	}
+	if fake.count() != 1 {
+		t.Fatalf("attempt count = %d, want 1 (quota belongs to failover)", fake.count())
 	}
 }

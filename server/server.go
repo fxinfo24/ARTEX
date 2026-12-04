@@ -388,10 +388,36 @@ func (s *Server) restoreTaskRuntimes() {
 	// only the active UI task left other non-queued tasks counted as concurrency
 	// occupants without live loops, which could permanently block the persistent
 	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
+	// The row, not the in-memory copy, decides whether a task was paused or queued:
+	// those flags are written straight to PG by the control API, and a task loaded
+	// before that write would otherwise be decided on stale values.
+	persisted := map[string]*db.Task{}
+	if m.pg != nil {
+		if rows, err := m.pg.ListTasks(); err == nil {
+			for _, r := range rows {
+				persisted[strconv.FormatInt(r.ID, 10)] = r
+			}
+		} else {
+			log.Printf("[startup] could not read task rows for recovery: %v", err)
+		}
+	}
 	var resumed, waiting, pausedCount, wasRunning int
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
+		if r := persisted[t.ID]; r != nil {
+			lifecycle.Status, lifecycle.Paused, lifecycle.Queued = r.Status, r.Paused, r.Queued
+			if r.PausedAt != nil {
+				lifecycle.PausedAt = r.PausedAt.Unix()
+			}
+		}
 		if isTerminalStatus(lifecycle.Status) {
+			continue
+		}
+		// A task nobody admitted was never started. Creation is not a request to
+		// run it, so recovery must not begin work the operator never asked for —
+		// and must not label it running while it does nothing. A paused task is
+		// still restored: pause is a flag on a run, not the absence of one.
+		if lifecycle.Status == "created" && !lifecycle.Queued && !lifecycle.Paused {
 			continue
 		}
 		if lifecycle.Status == "running" {
@@ -604,6 +630,10 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	}
 	if prov == nil {
 		var err error
+		// Env-only configuration has no profile row; it still spends the key's
+		// budget, and the pacer owns its retries like any other provider's.
+		paceKey, paceRetry := s.preparePace(&cfg)
+		prepareInner(&cfg)
 		prov, err = cfg.NewProvider()
 		if err != nil {
 			return err
@@ -614,8 +644,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 		s.cfgMu.Unlock()
 		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
 		prov = bindSideProvider(prov, cfg, 0, profName)
-		// Env-only configuration has no profile row; it still spends the key's budget.
-		prov = s.paceProvider(prov, paceIdentity(cfg.BaseURL, cfg.APIKey))
+		prov = s.paceProvider(prov, paceKey, paceRetry)
 	}
 	s.cfgMu.Lock()
 	s.llmDirect = prov
@@ -745,7 +774,8 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 	if !ok {
 		return nil, agent.Config{}, false
 	}
-	paceKey := s.preparePace(&cfg)
+	paceKey, paceRetry := s.preparePace(&cfg)
+	prepareInner(&cfg)
 	prov, err := cfg.NewProvider()
 	if err != nil {
 		log.Printf("[engine] build provider for LLM profile %d failed: %v", id, err)
@@ -758,7 +788,7 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 	}
 	// Outside the recorder: a schedule wait is not provider latency. Keyed by the
 	// budget the profile spends, so profiles sharing a key share one schedule.
-	prov = s.paceProvider(prov, paceKey)
+	prov = s.paceProvider(prov, paceKey, paceRetry)
 	s.provCacheMu.Lock()
 	if generation != s.provCacheGen {
 		s.provCacheMu.Unlock()
