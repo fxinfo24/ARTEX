@@ -36,10 +36,22 @@ const paceMargin = 1.05
 // else who waited for it.
 const paceResetSlack = 250 * time.Millisecond
 
+// Only a per-minute window can be paced: the gap between calls is a fraction of
+// it. Longer windows (OpenRouter also refuses on a 1000/day budget) are quota,
+// not cadence — waiting out a daily reset would park every task for hours, and
+// spacing calls by that number would be nonsense, so they are left to failover.
+const (
+	paceShortestInterval = 250 * time.Millisecond
+	paceLongestInterval  = 30 * time.Second
+	paceLongestReset     = 2 * time.Minute
+)
+
 var (
-	paceLimitHeader = regexp.MustCompile(`(?i)"?x-ratelimit-limit"?\s*[:=]\s*"?(\d+(?:\.\d+)?)`)
-	paceResetHeader = regexp.MustCompile(`(?i)"?x-ratelimit-reset"?\s*[:=]\s*"?(\d{9,19})`)
-	paceRetryAfter  = regexp.MustCompile(`(?i)\bretry[-_ ]after"?\s*[:=]\s*"?(\d+(?:\.\d+)?)`)
+	paceLimitHeader  = regexp.MustCompile(`(?i)"?x-ratelimit-limit"?\s*[:=]\s*"?(\d+(?:\.\d+)?)`)
+	paceResetHeader  = regexp.MustCompile(`(?i)"?x-ratelimit-reset"?\s*[:=]\s*"?(\d{9,19})`)
+	paceRetryAfter   = regexp.MustCompile(`(?i)\bretry[-_ ]after"?\s*[:=]\s*"?(\d+(?:\.\d+)?)`)
+	pacePerMinuteTag = regexp.MustCompile(`(?i)per[-_ ]?min(?:ute)?\b|\brpm\b|free-models-per-min`)
+	pacePerDayTag    = regexp.MustCompile(`(?i)per[-_ ]?day\b|\bdaily\b|\brpd\b`)
 )
 
 // paceState is one profile's schedule.
@@ -112,8 +124,10 @@ func (p *llmPacer) observe(key string, err error) {
 	before := st.interval
 	if limit > 0 {
 		st.interval = time.Duration(math.Ceil(float64(time.Minute) / limit * paceMargin))
+		st.interval = min(max(st.interval, paceShortestInterval), paceLongestInterval)
 	}
-	if !reset.IsZero() {
+	// A reset hours away is a quota refill, not a window this pacer may sit on.
+	if !reset.IsZero() && time.Until(reset) < paceLongestReset {
 		if at := reset.Add(paceResetSlack); at.After(st.next) {
 			st.next = at
 		}
@@ -126,14 +140,20 @@ func (p *llmPacer) observe(key string, err error) {
 }
 
 // paceFromMessage extracts the request budget a refusal names. OpenRouter puts
-// both numbers in the 429 body (metadata.headers) and, when present, in the HTTP
-// headers quoted by the error text; either form is accepted. Only refusals that
-// look like rate limiting are read, so a plain 5xx is never taken for a limit.
+// both numbers in the 429 body (metadata.headers, limit_source) and, when
+// present, in the HTTP headers quoted by the error text; either form is accepted.
+// Only a per-minute refusal produces a cadence: the same shape carries the daily
+// budget, whose reset is hours away and whose "limit" says nothing about how far
+// apart two calls may be. Refusals that name no window, and plain 5xx, are left
+// alone entirely.
 func paceFromMessage(msg string) (limit float64, reset time.Time, ok bool) {
 	lower := strings.ToLower(msg)
 	rateLimited := strings.Contains(lower, "429") || strings.Contains(lower, "rate limit") ||
 		strings.Contains(lower, "too many requests") || strings.Contains(lower, "free-models-per-")
-	if !rateLimited {
+	if !rateLimited || (pacePerDayTag.MatchString(msg) && !pacePerMinuteTag.MatchString(msg)) {
+		return 0, time.Time{}, false
+	}
+	if !pacePerMinuteTag.MatchString(msg) {
 		return 0, time.Time{}, false
 	}
 	if m := paceLimitHeader.FindStringSubmatch(msg); m != nil {
