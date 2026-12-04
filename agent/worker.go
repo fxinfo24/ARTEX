@@ -11,15 +11,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fxinfo24/ARTEX/db"
-	"github.com/fxinfo24/ARTEX/egress"
-	"github.com/fxinfo24/ARTEX/intercept"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/fxinfo24/ARTEX/db"
+	"github.com/fxinfo24/ARTEX/egress"
+	"github.com/fxinfo24/ARTEX/intercept"
 )
 
 // Worker is an LLM work agent (docs §4.4): it claims ONE intent, completes it

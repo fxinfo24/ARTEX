@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fxinfo24/ARTEX/intercept"
 	"github.com/Autumn-27/norma/hook"
+	"github.com/fxinfo24/ARTEX/intercept"
 )
 
 func TestGuardPrePostHooksRefreshStatefulLeaseHeartbeat(t *testing.T) {

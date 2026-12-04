@@ -18,8 +18,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fxinfo24/ARTEX/intercept"
 	"github.com/Autumn-27/norma/hook"
+	"github.com/fxinfo24/ARTEX/intercept"
 )
 
 // AuditEntry records one gated tool call.

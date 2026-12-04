@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/norma/harness"
+	"github.com/Autumn-27/norma/llm"
 	"github.com/fxinfo24/ARTEX/agent"
 	"github.com/fxinfo24/ARTEX/db"
 	"github.com/fxinfo24/ARTEX/sidequestion"
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
 )
 
 type sideHTTPProvider struct {

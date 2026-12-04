@@ -10,10 +10,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/fxinfo24/ARTEX/db"
 	"github.com/fxinfo24/ARTEX/guard"
 	"github.com/fxinfo24/ARTEX/intercept"
-	"github.com/Autumn-27/norma/llm"
 )
 
 // Every agent kind hands its tool calls to the hooks it is given, on the context

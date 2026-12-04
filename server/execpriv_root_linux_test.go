@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fxinfo24/ARTEX/agent"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/fxinfo24/ARTEX/agent"
 )
 
 // Root tests of the three executor paths: the Bash tool through the PATH shim, a

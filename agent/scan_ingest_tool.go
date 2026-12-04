@@ -10,9 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/fxinfo24/ARTEX/db"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/fxinfo24/ARTEX/db"
 )
 
 // scanMaxFileBytes caps the scanner output file read by ingest_scan_output.

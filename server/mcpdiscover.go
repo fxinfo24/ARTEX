@@ -6,10 +6,10 @@ import (
 	"log"
 	"time"
 
-	"github.com/fxinfo24/ARTEX/db"
-	"github.com/fxinfo24/ARTEX/mcphttp"
 	"github.com/Autumn-27/norma/mcp"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/fxinfo24/ARTEX/db"
+	"github.com/fxinfo24/ARTEX/mcphttp"
 )
 
 // mcpClient is the shared surface of a connected MCP server (stdio, Streamable HTTP,

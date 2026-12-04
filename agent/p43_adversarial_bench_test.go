@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/fxinfo24/ARTEX/db"
 	"github.com/fxinfo24/ARTEX/evidence"
 	"github.com/fxinfo24/ARTEX/traffic"
-	"github.com/Autumn-27/norma/llm"
 )
 
 // scriptedStep returns the assistant message and stop reason for one Complete() turn.

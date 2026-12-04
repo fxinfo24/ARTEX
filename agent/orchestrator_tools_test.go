@@ -9,9 +9,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/fxinfo24/ARTEX/db"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/fxinfo24/ARTEX/db"
 )
 
 // captureToolNamesProvider records the tool names offered to the model on its

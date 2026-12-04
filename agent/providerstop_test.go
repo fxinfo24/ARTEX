@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fxinfo24/ARTEX/llmrec"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/fxinfo24/ARTEX/llmrec"
 )
 
 // stopProvider ends every streamed call with the given stop reason and no content,

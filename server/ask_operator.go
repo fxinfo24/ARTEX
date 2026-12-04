@@ -14,10 +14,10 @@ import (
 	"strings"
 	"time"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/fxinfo24/ARTEX/agent"
 	"github.com/fxinfo24/ARTEX/db"
 	"github.com/fxinfo24/ARTEX/intercept"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 const askOperatorMaxImage = 10 << 20

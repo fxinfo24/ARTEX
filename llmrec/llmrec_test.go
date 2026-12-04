@@ -6,9 +6,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/fxinfo24/ARTEX/db"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/fxinfo24/ARTEX/db"
 	"github.com/google/uuid"
 )
 

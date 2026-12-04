@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/fxinfo24/ARTEX/db"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/fxinfo24/ARTEX/db"
 )
 
 // assetInterceptCandidates extracts the domain/IP/URL candidate strings of an

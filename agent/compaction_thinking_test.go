@@ -9,8 +9,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/fxinfo24/ARTEX/db"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/fxinfo24/ARTEX/db"
 )
 
 func sampleCompactionInputs() (*coldGraph, block, map[int64]*db.Node) {

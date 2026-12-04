@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"iter"
 
-	"github.com/fxinfo24/ARTEX/sidequestion"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/fxinfo24/ARTEX/sidequestion"
 )
 
 // noaRequestOverhead covers request framing the input estimate does not count.

@@ -15,10 +15,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/fxinfo24/ARTEX/db"
 	"github.com/fxinfo24/ARTEX/guard"
 	"github.com/fxinfo24/ARTEX/intercept"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // Step 2.1: the WebFetch tool of every agent kind connects through the pinned

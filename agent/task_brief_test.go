@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/fxinfo24/ARTEX/db"
 	"github.com/fxinfo24/ARTEX/intercept"
-	"github.com/Autumn-27/norma/llm"
 )
 
 func TestTaskBriefAndCompetingMutatingIntentRejection(t *testing.T) {
