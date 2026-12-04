@@ -154,6 +154,11 @@ type Server struct {
 	provByProfile map[int64]*provEntry
 	provCacheGen  uint64
 
+	// llmPace spaces a profile's requests once the provider has told us its limit
+	// (see llm_pace.go). It wraps the cached provider, so every agent sharing that
+	// profile shares one schedule instead of bursting into the same 429.
+	llmPace *llmPacer
+
 	// llmHealth is the process-wide circuit-breaker state for LLM failover (failover pool).
 	// It deliberately lives OUTSIDE the provider caches: rebuilding the chain
 	// (saving an unrelated profile, flipping a setting) must not erase what we
@@ -208,8 +213,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
-		provByProfile:  map[int64]*provEntry{},
-		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
+		provByProfile:  map[int64]*provEntry{}, llmPace: newLLMPacer(),
+		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	for _, o := range opts {
@@ -606,6 +611,8 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 		s.cfgMu.Unlock()
 		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
 		prov = bindSideProvider(prov, cfg, 0, profName)
+		// Env-only configuration has no profile row, so it paces under one key.
+		prov = s.paceProvider(prov, "global")
 	}
 	s.cfgMu.Lock()
 	s.llmDirect = prov
@@ -745,6 +752,8 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
 		prov = bindSideProvider(prov, cfg, id, p.Name)
 	}
+	// Outside the recorder: a schedule wait is not provider latency.
+	prov = s.paceProvider(prov, "profile "+strconv.FormatInt(id, 10))
 	s.provCacheMu.Lock()
 	if generation != s.provCacheGen {
 		s.provCacheMu.Unlock()

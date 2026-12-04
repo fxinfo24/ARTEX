@@ -1,0 +1,209 @@
+package server
+
+// A provider only publishes its request budget after it has refused a request:
+// a 429 body carries X-RateLimit-Limit / X-RateLimit-Reset (OpenRouter's free
+// tier reports "20 requests/minute" that way). Nothing in the request path read
+// those numbers, so every caller kept bursting at full speed and the retry loop
+// replayed into the window it had just spent — "pre-commit stream failure,
+// retrying on the same provider after 500ms" against a per-minute limit.
+//
+// llmPacer turns that refusal into a schedule. Once a limit is known for a
+// profile, the next request may start only interval after the previous one
+// started, and a reset pushes the whole schedule past the window the provider
+// named. Until a limit is learned nothing waits: pacing is not guessed from the
+// model name, it comes from the provider's own answer.
+
+import (
+	"context"
+	"iter"
+	"log"
+	"math"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Autumn-27/norma/llm"
+)
+
+// paceMargin widens the learned interval slightly so a schedule that is exactly
+// on the limit does not trip it through rounding at the provider.
+const paceMargin = 1.05
+
+// paceResetSlack is added to a provider's reset moment: the window closes at the
+// named instant, and a request that lands on the boundary competes with everyone
+// else who waited for it.
+const paceResetSlack = 250 * time.Millisecond
+
+var (
+	paceLimitHeader = regexp.MustCompile(`(?i)"?x-ratelimit-limit"?\s*[:=]\s*"?(\d+(?:\.\d+)?)`)
+	paceResetHeader = regexp.MustCompile(`(?i)"?x-ratelimit-reset"?\s*[:=]\s*"?(\d{9,19})`)
+	paceRetryAfter  = regexp.MustCompile(`(?i)\bretry[-_ ]after"?\s*[:=]\s*"?(\d+(?:\.\d+)?)`)
+)
+
+// paceState is one profile's schedule.
+type paceState struct {
+	interval time.Duration // minimum spacing between request starts; 0 = not learned yet
+	next     time.Time     // earliest start of the next request
+}
+
+// llmPacer spaces requests per key (one key per LLM profile, so profiles that
+// share nothing share no schedule). Zero value is unusable; use newLLMPacer.
+type llmPacer struct {
+	mu    sync.Mutex
+	byKey map[string]*paceState
+}
+
+func newLLMPacer() *llmPacer {
+	return &llmPacer{byKey: map[string]*paceState{}}
+}
+
+func (p *llmPacer) stateLocked(key string) *paceState {
+	st := p.byKey[key]
+	if st == nil {
+		st = &paceState{}
+		p.byKey[key] = st
+	}
+	return st
+}
+
+// wait blocks until this key may start a request, reserving the slot so that
+// concurrent callers queue behind each other instead of all passing at once.
+func (p *llmPacer) wait(ctx context.Context, key string) error {
+	p.mu.Lock()
+	st := p.stateLocked(key)
+	at := time.Now()
+	if st.next.After(at) {
+		at = st.next
+	}
+	st.next = at
+	if st.interval > 0 {
+		st.next = at.Add(st.interval)
+	}
+	p.mu.Unlock()
+	d := time.Until(at)
+	if d <= 0 {
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// observe reads a provider's limit out of a refusal and records it. Anything
+// that is not a rate-limit refusal is ignored, so real failures keep their own
+// path through the caller's retry and failover logic.
+func (p *llmPacer) observe(key string, err error) {
+	if err == nil {
+		return
+	}
+	limit, reset, ok := paceFromMessage(err.Error())
+	if !ok {
+		return
+	}
+	p.mu.Lock()
+	st := p.stateLocked(key)
+	before := st.interval
+	if limit > 0 {
+		st.interval = time.Duration(math.Ceil(float64(time.Minute) / limit * paceMargin))
+	}
+	if !reset.IsZero() {
+		if at := reset.Add(paceResetSlack); at.After(st.next) {
+			st.next = at
+		}
+	}
+	after := st.interval
+	p.mu.Unlock()
+	if limit > 0 && after != before {
+		log.Printf("[llm-pace] %s: provider allows %s requests/minute; spacing calls %v apart", key, formatCount(limit), after)
+	}
+}
+
+// paceFromMessage extracts the request budget a refusal names. OpenRouter puts
+// both numbers in the 429 body (metadata.headers) and, when present, in the HTTP
+// headers quoted by the error text; either form is accepted. Only refusals that
+// look like rate limiting are read, so a plain 5xx is never taken for a limit.
+func paceFromMessage(msg string) (limit float64, reset time.Time, ok bool) {
+	lower := strings.ToLower(msg)
+	rateLimited := strings.Contains(lower, "429") || strings.Contains(lower, "rate limit") ||
+		strings.Contains(lower, "too many requests") || strings.Contains(lower, "free-models-per-")
+	if !rateLimited {
+		return 0, time.Time{}, false
+	}
+	if m := paceLimitHeader.FindStringSubmatch(msg); m != nil {
+		if n, err := strconv.ParseFloat(m[1], 64); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	if m := paceResetHeader.FindStringSubmatch(msg); m != nil {
+		if n, err := strconv.ParseInt(m[1], 10, 64); err == nil && n > 0 {
+			// Milliseconds when it looks like an epoch in ms, seconds otherwise.
+			if n > 1e12 {
+				reset = time.UnixMilli(n)
+			} else {
+				reset = time.Unix(n, 0)
+			}
+		}
+	} else if m := paceRetryAfter.FindStringSubmatch(msg); m != nil {
+		if n, err := strconv.ParseFloat(m[1], 64); err == nil && n > 0 {
+			reset = time.Now().Add(time.Duration(n * float64(time.Second)))
+		}
+	}
+	return limit, reset, limit > 0 || !reset.IsZero()
+}
+
+func formatCount(n float64) string {
+	if n == math.Trunc(n) {
+		return strconv.FormatInt(int64(n), 10)
+	}
+	return strconv.FormatFloat(n, 'f', -1, 64)
+}
+
+// pacedProvider applies an llmPacer to one profile's provider. It sits outside
+// the usage recorder so the recorded latency stays the provider's, not ours.
+type pacedProvider struct {
+	inner llm.Provider
+	pace  *llmPacer
+	key   string
+}
+
+func (p pacedProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {
+		if err := p.pace.wait(ctx, p.key); err != nil {
+			yield(llm.StreamEvent{}, err)
+			return
+		}
+		for event, err := range p.inner.Stream(ctx, req) {
+			if err != nil {
+				p.pace.observe(p.key, err)
+			}
+			if !yield(event, err) {
+				return
+			}
+		}
+	}
+}
+
+func (p pacedProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	if err := p.pace.wait(ctx, p.key); err != nil {
+		return llm.Message{}, "", llm.Usage{}, err
+	}
+	msg, raw, usage, err := p.inner.Complete(ctx, req)
+	p.pace.observe(p.key, err)
+	return msg, raw, usage, err
+}
+
+// paceProvider wraps prov with this server's pacer under a profile key. A nil
+// pacer leaves the provider untouched.
+func (s *Server) paceProvider(prov llm.Provider, key string) llm.Provider {
+	if s.llmPace == nil || prov == nil {
+		return prov
+	}
+	return pacedProvider{inner: prov, pace: s.llmPace, key: key}
+}
