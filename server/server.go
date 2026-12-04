@@ -213,9 +213,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
-		provByProfile:  map[int64]*provEntry{}, llmPace: newLLMPacer(),
-		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
+		provByProfile:  map[int64]*provEntry{},
+		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
+	// The pacer persists what a refusal teaches it, so a restart does not spend a
+	// fresh refusal relearning the same limit.
+	s.llmPace = newLLMPacer(s.loadPacedLimit, s.savePacedLimit)
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	for _, o := range opts {
 		o(s)
@@ -611,8 +614,8 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 		s.cfgMu.Unlock()
 		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
 		prov = bindSideProvider(prov, cfg, 0, profName)
-		// Env-only configuration has no profile row, so it paces under one key.
-		prov = s.paceProvider(prov, "global")
+		// Env-only configuration has no profile row; it still spends the key's budget.
+		prov = s.paceProvider(prov, paceIdentity(cfg.BaseURL, cfg.APIKey))
 	}
 	s.cfgMu.Lock()
 	s.llmDirect = prov
@@ -742,6 +745,7 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 	if !ok {
 		return nil, agent.Config{}, false
 	}
+	paceKey := s.preparePace(&cfg)
 	prov, err := cfg.NewProvider()
 	if err != nil {
 		log.Printf("[engine] build provider for LLM profile %d failed: %v", id, err)
@@ -752,8 +756,9 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
 		prov = bindSideProvider(prov, cfg, id, p.Name)
 	}
-	// Outside the recorder: a schedule wait is not provider latency.
-	prov = s.paceProvider(prov, "profile "+strconv.FormatInt(id, 10))
+	// Outside the recorder: a schedule wait is not provider latency. Keyed by the
+	// budget the profile spends, so profiles sharing a key share one schedule.
+	prov = s.paceProvider(prov, paceKey)
 	s.provCacheMu.Lock()
 	if generation != s.provCacheGen {
 		s.provCacheMu.Unlock()

@@ -15,9 +15,12 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"iter"
 	"log"
 	"math"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -25,6 +28,8 @@ import (
 	"time"
 
 	"github.com/Autumn-27/norma/llm"
+
+	"github.com/fxinfo24/ARTEX/agent"
 )
 
 // paceMargin widens the learned interval slightly so a schedule that is exactly
@@ -54,21 +59,102 @@ var (
 	pacePerDayTag    = regexp.MustCompile(`(?i)per[-_ ]?day\b|\bdaily\b|\brpd\b`)
 )
 
-// paceState is one profile's schedule.
+// paceState is one budget's schedule.
 type paceState struct {
+	rpm      float64       // requests/minute once known; 0 = not learned yet
 	interval time.Duration // minimum spacing between request starts; 0 = not learned yet
 	next     time.Time     // earliest start of the next request
+	loaded   bool          // persistence already consulted for this budget
 }
 
-// llmPacer spaces requests per key (one key per LLM profile, so profiles that
-// share nothing share no schedule). Zero value is unusable; use newLLMPacer.
+// llmPacer spaces requests per budget key. Zero value is unusable; use
+// newLLMPacer.
 type llmPacer struct {
 	mu    sync.Mutex
 	byKey map[string]*paceState
+	// load/save persist what a refusal taught us, so a restart does not spend a
+	// fresh refusal relearning a limit the provider already stated. nil = memory only.
+	load func(key string) (float64, bool)
+	save func(key string, rpm float64)
 }
 
-func newLLMPacer() *llmPacer {
-	return &llmPacer{byKey: map[string]*paceState{}}
+func newLLMPacer(load func(string) (float64, bool), save func(string, float64)) *llmPacer {
+	return &llmPacer{byKey: map[string]*paceState{}, load: load, save: save}
+}
+
+// paceIdentity names the budget a request spends. A provider counts requests per
+// credential, not per profile row: two profiles saved with the same key against
+// the same endpoint draw on one allowance, so they must share one schedule or
+// they pace past each other and both get refused. The key is hashed so it never
+// reaches a log line or an error report.
+func paceIdentity(baseURL, apiKey string) string {
+	host := "default"
+	if u, err := url.Parse(baseURL); err == nil && u.Host != "" {
+		host = u.Host
+	}
+	sum := sha256.Sum256([]byte(apiKey))
+	return host + "/" + hex.EncodeToString(sum[:4])
+}
+
+// seed records a limit the operator declared (a profile's rate_per_minute) or an
+// earlier refusal taught us. It never overrides a cadence already in force.
+func (p *llmPacer) seed(key string, rpm float64) {
+	if p == nil || rpm <= 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.stateLocked(key)
+	if st.interval > 0 {
+		return
+	}
+	st.rpm = rpm
+	st.interval = clampInterval(time.Duration(math.Ceil(float64(time.Minute) / rpm * paceMargin)))
+}
+
+// knownLimit reports the cadence in force for a budget, consulting persistence
+// once. 0 means nothing is known and calls are not paced.
+func (p *llmPacer) knownLimit(key string) float64 {
+	if p == nil {
+		return 0
+	}
+	p.mu.Lock()
+	st := p.stateLocked(key)
+	if st.interval > 0 {
+		rpm := st.rpm
+		p.mu.Unlock()
+		return rpm
+	}
+	load := p.load
+	if st.loaded || load == nil {
+		p.mu.Unlock()
+		return 0
+	}
+	st.loaded = true
+	p.mu.Unlock()
+	rpm, ok := load(key)
+	if !ok || rpm <= 0 {
+		return 0
+	}
+	p.seed(key, rpm)
+	return rpm
+}
+
+// intervalFor reports the spacing in force for a budget (0 = unpaced).
+func (p *llmPacer) intervalFor(key string) time.Duration {
+	if p == nil {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if st := p.byKey[key]; st != nil {
+		return st.interval
+	}
+	return 0
+}
+
+func clampInterval(d time.Duration) time.Duration {
+	return min(max(d, paceShortestInterval), paceLongestInterval)
 }
 
 func (p *llmPacer) stateLocked(key string) *paceState {
@@ -121,10 +207,11 @@ func (p *llmPacer) observe(key string, err error) {
 	}
 	p.mu.Lock()
 	st := p.stateLocked(key)
-	before := st.interval
+	before, learned := st.interval, false
 	if limit > 0 {
-		st.interval = time.Duration(math.Ceil(float64(time.Minute) / limit * paceMargin))
-		st.interval = min(max(st.interval, paceShortestInterval), paceLongestInterval)
+		st.rpm = limit
+		st.interval = clampInterval(time.Duration(math.Ceil(float64(time.Minute) / limit * paceMargin)))
+		learned = before != st.interval
 	}
 	// A reset hours away is a quota refill, not a window this pacer may sit on.
 	if !reset.IsZero() && time.Until(reset) < paceLongestReset {
@@ -133,9 +220,13 @@ func (p *llmPacer) observe(key string, err error) {
 		}
 	}
 	after := st.interval
+	save := p.save
 	p.mu.Unlock()
-	if limit > 0 && after != before {
+	if limit > 0 && learned {
 		log.Printf("[llm-pace] %s: provider allows %s requests/minute; spacing calls %v apart", key, formatCount(limit), after)
+		if save != nil {
+			save(key, limit)
+		}
 	}
 }
 
@@ -185,8 +276,8 @@ func formatCount(n float64) string {
 	return strconv.FormatFloat(n, 'f', -1, 64)
 }
 
-// pacedProvider applies an llmPacer to one profile's provider. It sits outside
-// the usage recorder so the recorded latency stays the provider's, not ours.
+// pacedProvider applies an llmPacer to one provider. It sits outside the usage
+// recorder so the recorded latency stays the provider's, not ours.
 type pacedProvider struct {
 	inner llm.Provider
 	pace  *llmPacer
@@ -219,11 +310,64 @@ func (p pacedProvider) Complete(ctx context.Context, req llm.CompletionRequest) 
 	return msg, raw, usage, err
 }
 
-// paceProvider wraps prov with this server's pacer under a profile key. A nil
+// paceProvider wraps prov with this server's pacer under a budget key. A nil
 // pacer leaves the provider untouched.
 func (s *Server) paceProvider(prov llm.Provider, key string) llm.Provider {
 	if s.llmPace == nil || prov == nil {
 		return prov
 	}
 	return pacedProvider{inner: prov, pace: s.llmPace, key: key}
+}
+
+// preparePace returns the budget key for cfg and aligns the profile's retry
+// policy with what is already known about that budget:
+//   - a rate_per_minute the operator declared seeds the schedule before any call;
+//   - a cadence an earlier refusal persisted seeds it after a restart;
+//   - once a cadence is in force, the provider library's pre-stream retries are
+//     turned off. Replaying a refused request 500ms later lands in the same
+//     per-minute window, so each retry spends more of the budget that is already
+//     gone; the pacer waits for the reset and the server's own same-provider
+//     retry owns the replay instead.
+func (s *Server) preparePace(cfg *agent.Config) string {
+	key := paceIdentity(cfg.BaseURL, cfg.APIKey)
+	if s.llmPace == nil {
+		return key
+	}
+	s.llmPace.seed(key, cfg.RatePerMinute)
+	rpm := s.llmPace.knownLimit(key)
+	if rpm > 0 {
+		cfg.Retry.ConnectAttempts = -1
+		log.Printf("[llm-pace] %s: pacing at %s requests/minute, provider retries off (a replayed 429 spends the same window)",
+			key, formatCount(rpm))
+	}
+	return key
+}
+
+// paceKeySetting is the settings row remembering one budget's learned cadence.
+func paceKeySetting(key string) string { return "llm.pace." + key }
+
+// loadPacedLimit reads a cadence an earlier refusal persisted.
+func (s *Server) loadPacedLimit(key string) (float64, bool) {
+	if s.m == nil || s.m.pg == nil {
+		return 0, false
+	}
+	raw, ok, err := s.m.pg.GetSetting(paceKeySetting(key))
+	if err != nil || !ok {
+		return 0, false
+	}
+	rpm, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil || rpm <= 0 {
+		return 0, false
+	}
+	return rpm, true
+}
+
+// savePacedLimit remembers a learned cadence so the next process starts paced.
+func (s *Server) savePacedLimit(key string, rpm float64) {
+	if s.m == nil || s.m.pg == nil {
+		return
+	}
+	if err := s.m.pg.SetSetting(paceKeySetting(key), formatCount(rpm)); err != nil {
+		log.Printf("[llm-pace] remembering %s for %s failed: %v", formatCount(rpm), key, err)
+	}
 }
