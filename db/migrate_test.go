@@ -144,9 +144,10 @@ func assertEmbeddedApplied(t *testing.T, d *DB) []appliedMigration {
 		{15, "0015_chat_bridges.sql"},
 		{16, "0016_chat_bridge_access.sql"},
 		{17, "0017_legacy_fact_capture_provenance.sql"},
-		{18, "0018_api_tokens.sql"}, {19, "0019_task_budget.sql"}}
+		{18, "0018_api_tokens.sql"}, {19, "0019_task_budget.sql"},
+		{20, "0020_llm_usage_started_at.sql"}}
 	if len(applied) != len(want) {
-		t.Fatalf("schema_migrations = %+v, want versions 1 to 19", applied)
+		t.Fatalf("schema_migrations = %+v, want versions 1 to %d", applied, len(want))
 	}
 	for i, w := range want {
 		content, err := fs.ReadFile(migrationsFS(), w.name)
