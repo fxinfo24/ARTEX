@@ -6,7 +6,7 @@ import (
 )
 
 // LLM retry policy: the global "attempts + interval" configuration for the five retry
-// layers; see the LLM retry design doc.
+// layers; see docs/llm-profiles.md.
 // Stored as one JSON value in the settings table — it is one machine-wide runtime knob,
 // not worth its own table; reads fall back to built-in defaults, so a missing key
 // (fresh database / never configured) behaves exactly like the hard-coded-constant era.

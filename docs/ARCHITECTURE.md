@@ -122,5 +122,8 @@ pages; `/api/*` keeps its own `requireAuth` 401.
 
 - `docs/OPS.md` for startup, configuration precedence, backup and key rotation.
 - `docs/vulnerability-traffic-evidence.md` for how a finding keeps its receipts.
+- `docs/compaction.md` for how cold regions of the exploration graph are folded into digests
+  and what the planner then sees.
+- `docs/llm-profiles.md` for a profile's rate and retry fields, their defaults and precedence.
 - `docs/traffic-rewrite-rules.md` for the rewrite engine.
 - `scripts/verify.sh` to reproduce the CI checks locally.

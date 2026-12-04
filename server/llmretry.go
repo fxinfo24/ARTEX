@@ -7,7 +7,7 @@ import (
 	"github.com/fxinfo24/ARTEX/db"
 )
 
-// Server-side resolution of the retry policy; see docs/llm-retry-design.md. Of the five layers:
+// Server-side resolution of the retry policy; see docs/llm-profiles.md. Of the five layers:
 //   - connect / empty response / same-provider safe window "follow the endpoint": every LLM
 //     profile can override the global default (an empty profile field inherits the global; if the global is unset too, the built-in default applies);
 //   - circuit breaker / intent re-run are process-wide — there is only one global copy.

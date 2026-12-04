@@ -22,13 +22,13 @@ type LLMUsage struct {
 	// StartedAt is when the request went out. ts is when it finished, so the
 	// spacing between two calls is only readable from this column; zero asks for
 	// the column default (migration 0020).
-	StartedAt time.Time `json:"started_at,omitzero"`
-	LatencyMs int       `json:"latency_ms"`
-	InputTokens   int    `json:"input_tokens"`
-	OutputTokens  int    `json:"output_tokens"`
-	CacheRead     int    `json:"cache_read"`
-	CacheWrite    int    `json:"cache_write"`
-	Status        string `json:"status"` // ok | error
+	StartedAt    time.Time `json:"started_at,omitzero"`
+	LatencyMs    int       `json:"latency_ms"`
+	InputTokens  int       `json:"input_tokens"`
+	OutputTokens int       `json:"output_tokens"`
+	CacheRead    int       `json:"cache_read"`
+	CacheWrite   int       `json:"cache_write"`
+	Status       string    `json:"status"` // ok | error
 }
 
 // EnsureLLMUsageTable creates the llm_usage metering table if it does not exist,
