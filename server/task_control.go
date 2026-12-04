@@ -19,6 +19,24 @@ type taskControlResult struct {
 	Paused bool   `json:"paused"`
 	Queued bool   `json:"queued"`
 	Status string `json:"status"`
+	// Actor names who asked, so the reply and the activity feed agree with the
+	// control log about the same request.
+	Actor string `json:"actor,omitempty"`
+	// PausedAt is unix seconds when the pause began (omitted when not paused), so
+	// the row can show how long a pause has lasted without a second read.
+	PausedAt int64 `json:"paused_at,omitempty"`
+}
+
+// controlActor names the caller of a task control action for the audit trail:
+// "ARTEX" for an operator session (its JWT subject), "machine:<token name>" for
+// a scoped credential, and a caller-specific label such as "chat:telegram:42" or
+// "agent:orchestrator" where one applies. A caller that passes nothing is
+// recorded as unknown instead of being attributed to the operator.
+func controlActor(actor string) string {
+	if a := strings.TrimSpace(actor); a != "" {
+		return a
+	}
+	return "unknown"
 }
 
 type intentControlResult struct {
@@ -88,16 +106,18 @@ func (s *Server) resumeAdmissionMode(t *Task) string {
 
 // applyTaskControl is shared by the single and batch endpoints. Task resume is
 // deliberately limited to paused tasks; reruns and finding follow-ups use
-// admitTask directly when they need to revive a terminal task.
-func (s *Server) applyTaskControl(t *Task, action string) (taskControlResult, error) {
-	return s.applyTaskControlWithCause(t, action, agent.AbortPausedByUser)
+// admitTask directly when they need to revive a terminal task. actor is the
+// authenticated caller (see controlActor).
+func (s *Server) applyTaskControl(t *Task, action, actor string) (taskControlResult, error) {
+	return s.applyTaskControlWithCause(t, action, agent.AbortPausedByUser, actor)
 }
 
-func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause error) (taskControlResult, error) {
+func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause error, actor string) (taskControlResult, error) {
 	if t == nil {
 		return taskControlResult{}, fmt.Errorf("task not found")
 	}
-	out := taskControlResult{ID: t.ID}
+	actor = controlActor(actor)
+	out := taskControlResult{ID: t.ID, Actor: actor}
 	switch action {
 	case "pause":
 		s.concMu.Lock()
@@ -134,6 +154,7 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		// compensated and does not lose an otherwise valid conversation turn.
 		s.cancelTaskChat(t.ID, agent.AbortChatPausedWithTask)
 		out.Paused, out.Status = true, "paused"
+		out.PausedAt = t.lifecycleSnapshot().PausedAt
 		go s.reconcileConcurrency()
 	case "resume":
 		queued, err := s.admitPausedTask(t)
@@ -145,7 +166,12 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 	default:
 		return out, fmt.Errorf("action must be pause|resume")
 	}
-	slog.Info("[task] task state changed", "task_id", t.ID, "action", map[string]string{"pause": "paused", "resume": "resumed"}[action])
+	// The control log and the activity feed carry the same actor, so a pause can be
+	// traced back to the session or credential that asked for it.
+	state := map[string]string{"pause": "paused", "resume": "resumed"}[action]
+	slog.Info("[task] task state changed", "task_id", t.ID, "action", state, "actor", actor)
+	s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+		Summary: fmt.Sprintf("Task %s by %s", state, actor)})
 	return out, nil
 }
 
@@ -268,6 +294,7 @@ func (s *Server) controlTasksBatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("task_ids count must be 1-%d", maxBatchControlIDs))
 		return
 	}
+	actor := actorFrom(r)
 	items := make([]batchControlItem, 0, len(taskIDs))
 	for _, parsed := range taskIDs {
 		item := batchControlItem{ID: parsed.id}
@@ -282,7 +309,7 @@ func (s *Server) controlTasksBatch(w http.ResponseWriter, r *http.Request) {
 			items = append(items, item)
 			continue
 		}
-		result, err := s.applyTaskControl(t, req.Action)
+		result, err := s.applyTaskControl(t, req.Action, actor)
 		if err != nil {
 			item.Error = err.Error()
 		} else {

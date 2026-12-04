@@ -30,22 +30,26 @@ func rawString(raw json.RawMessage) string {
 
 // ---- Task (frontend "Task") ---- created_at as RFC3339, plus a derived status.
 type TaskDTO struct {
-	ID                 string             `json:"id"`
-	ExplorationID      int64              `json:"exploration_id"`
-	Name               string             `json:"name"` // optional task name; empty = unnamed
-	CategoryID         *int64             `json:"category_id,omitempty"`
-	CategoryName       string             `json:"category_name,omitempty"`
-	Pinned             bool               `json:"pinned"`
-	PinnedAt           string             `json:"pinned_at,omitempty"`
-	Description        string             `json:"description"`
-	Goal               string             `json:"goal"`
-	Status             string             `json:"status"` // created | running | paused | done | failed
-	CreatedAt          string             `json:"created_at"`
-	CreatedUnix        int64              `json:"created_unix"`       // created_at as unix seconds (for run-duration calc)
-	CompletedAt        string             `json:"completed_at"`       // RFC3339 finish time (done/failed); "" if unfinished
-	CompletedUnix      int64              `json:"completed_unix"`     // completed_at as unix seconds (0 if unfinished)
-	LastActivity       int64              `json:"last_activity_unix"` // unix seconds of the last activity (0 if none)
-	Paused             bool               `json:"paused"`
+	ID            string `json:"id"`
+	ExplorationID int64  `json:"exploration_id"`
+	Name          string `json:"name"` // optional task name; empty = unnamed
+	CategoryID    *int64 `json:"category_id,omitempty"`
+	CategoryName  string `json:"category_name,omitempty"`
+	Pinned        bool   `json:"pinned"`
+	PinnedAt      string `json:"pinned_at,omitempty"`
+	Description   string `json:"description"`
+	Goal          string `json:"goal"`
+	Status        string `json:"status"` // created | running | paused | done | failed
+	CreatedAt     string `json:"created_at"`
+	CreatedUnix   int64  `json:"created_unix"`       // created_at as unix seconds (for run-duration calc)
+	CompletedAt   string `json:"completed_at"`       // RFC3339 finish time (done/failed); "" if unfinished
+	CompletedUnix int64  `json:"completed_unix"`     // completed_at as unix seconds (0 if unfinished)
+	LastActivity  int64  `json:"last_activity_unix"` // unix seconds of the last activity (0 if none)
+	Paused        bool   `json:"paused"`
+	// PausedAt is unix seconds when the current pause began (0 when not paused),
+	// so a reader can show how long a pause has lasted instead of guessing from
+	// "nothing is happening".
+	PausedAt           int64              `json:"paused_at,omitempty"`
 	Queued             bool               `json:"queued"`
 	Tokens             TokenTotalDTO      `json:"tokens"` // whole-task token consumption
 	GoalsTotal         int                `json:"goals_total"`
@@ -148,6 +152,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		CompletedAt:        completedRFC(lifecycle.CompletedAt),
 		CompletedUnix:      lifecycle.CompletedAt,
 		Paused:             lifecycle.Paused,
+		PausedAt:           lifecycle.PausedAt,
 		Queued:             lifecycle.Queued,
 		LLMProfileID:       llmState.ProfileID,
 		LLMProfileIDs:      profileIDs,

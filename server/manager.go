@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/fxinfo24/ARTEX/agent"
 	"github.com/fxinfo24/ARTEX/config"
 	pgdb "github.com/fxinfo24/ARTEX/db"
@@ -26,7 +27,6 @@ import (
 	"github.com/fxinfo24/ARTEX/intercept"
 	"github.com/fxinfo24/ARTEX/traffic"
 	"github.com/fxinfo24/ARTEX/traffic/rewrite"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // Task is one engagement: a description + goal + its own exploration store,
@@ -44,7 +44,11 @@ type Task struct {
 	CreatedAt    int64  `json:"created_at"`
 	CompletedAt  int64  `json:"completed_at,omitempty"` // unix seconds when a terminal state was reached; 0 = not finished
 	Paused       bool   `json:"paused"`
-	Queued       bool   `json:"queued"` // parked by the concurrency cap, waiting for a free slot to auto-start; true = not started yet
+	// PausedAt is unix seconds when the current pause began; 0 when not paused.
+	// The dashboard shows how long a pause has lasted, so a task paused for hours
+	// cannot read as a run that quietly stopped.
+	PausedAt int64 `json:"paused_at,omitempty"`
+	Queued   bool  `json:"queued"` // parked by the concurrency cap, waiting for a free slot to auto-start; true = not started yet
 	// QueuedAt is an internal Unix-nanosecond ordering key. It is deliberately
 	// finer than CreatedAt so several tasks enqueued in the same second retain
 	// their real FIFO order.
@@ -107,6 +111,7 @@ type taskLifecycleState struct {
 	PinnedAt      int64
 	Status        string
 	Paused        bool
+	PausedAt      int64
 	Queued        bool
 	QueuedAt      int64
 	QueueMode     string
@@ -134,6 +139,7 @@ func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 		PinnedAt:      t.PinnedAt,
 		Status:        t.Status,
 		Paused:        t.Paused,
+		PausedAt:      t.PausedAt,
 		Queued:        t.Queued,
 		QueuedAt:      t.QueuedAt,
 		QueueMode:     t.QueueMode,
@@ -158,6 +164,7 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.PinnedAt = state.PinnedAt
 	t.Status = state.Status
 	t.Paused = state.Paused
+	t.PausedAt = state.PausedAt
 	t.Queued = state.Queued
 	t.QueuedAt = state.QueuedAt
 	t.QueueMode = state.QueueMode
@@ -1029,7 +1036,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		CategoryID: cloneInt64Ptr(pt.CategoryID), CategoryName: pt.CategoryName,
 		PinnedAt:    unixOrZero(pt.PinnedAt),
 		Description: pt.Description, Goal: pt.Goal, CreatedAt: pt.CreatedAt.Unix(), Paused: pt.Paused, Queued: pt.Queued,
-		QueuedAt: unixNanoOrZero(pt.QueuedAt), QueueMode: pt.QueueMode,
+		QueuedAt: unixNanoOrZero(pt.QueuedAt), QueueMode: pt.QueueMode, PausedAt: unixOrZero(pt.PausedAt),
 		CompletedAt: unixOrZero(pt.CompletedAt), Status: pt.Status, ParentRef: pt.ParentRef,
 		LLMProfileID:  pt.LLMProfileID,
 		LLMProfileIDs: append([]int64(nil), pt.LLMProfileIDs...), ActiveLLMProfileID: pt.ActiveLLMProfileID, LLMRotate: pt.LLMRotate,
@@ -1365,7 +1372,32 @@ func (m *Manager) LoadExisting() []*Task {
 	return loaded
 }
 
-// SetTaskPaused persists a task's paused state.
+// SetTaskRunning records on the row (and on the live handle) that the task's
+// engine is executing. A terminal task is left alone: a finished run must not be
+// reopened just because its page was opened.
+func (m *Manager) SetTaskRunning(id string) error {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return err
+	}
+	won, err := m.pg.SetTaskRunning(n)
+	if err != nil || !won {
+		return err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Status = "running"
+		})
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+// SetTaskPaused persists a task's paused state, including the paused_at stamp
+// that records when the current pause began.
 func (m *Manager) SetTaskPaused(id string, paused bool) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
@@ -1376,10 +1408,18 @@ func (m *Manager) SetTaskPaused(id string, paused bool) error {
 	if err := m.pg.SetPaused(n, paused); err != nil {
 		return err
 	}
+	// The durable stamp is the row's now(); this mirrors it on the live handle so
+	// the DTO is right without a second read. Sub-second drift is irrelevant to a
+	// field read as "paused for 14h" style durations.
+	pausedAt := int64(0)
+	if paused {
+		pausedAt = time.Now().Unix()
+	}
 	m.mu.Lock()
 	if t := m.tasks[id]; t != nil {
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Paused = paused
+			state.PausedAt = pausedAt
 		})
 	}
 	m.mu.Unlock()
@@ -1462,6 +1502,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Status = status
 			state.Paused = false
+			state.PausedAt = 0
 			state.Queued = queued
 			state.QueueMode = committedMode
 			state.QueuedAt = 0
@@ -1500,11 +1541,12 @@ func (m *Manager) ApplyTaskPause(id string) error {
 		return err
 	}
 	var mode string
+	var pausedAt *time.Time
 	err = m.pg.QueryRow(`UPDATE tasks
 		SET paused=true, queued=false, queued_at=NULL, paused_at=now()
 		WHERE id=$1 AND deleted_at IS NULL AND paused=false
 		  AND status NOT IN ('done','failed','timeout')
-		RETURNING COALESCE(queue_mode,'')`, n).Scan(&mode)
+		RETURNING COALESCE(queue_mode,''), paused_at`, n).Scan(&mode, &pausedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s is unavailable for pause", id)
 	}
@@ -1518,6 +1560,7 @@ func (m *Manager) ApplyTaskPause(id string) error {
 			state.Queued = false
 			state.QueuedAt = 0
 			state.QueueMode = mode
+			state.PausedAt = unixOrZero(pausedAt)
 		})
 	}
 	m.mu.Unlock()

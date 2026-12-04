@@ -2807,5 +2807,7 @@
   "aegis-dispatcher": "aegis-dispatcher",
   "Created the API token \"{name}\"": "已创建 API 令牌 \"{name}\"",
   "Revoked the API token \"{name}\"": "已撤销 API 令牌 \"{name}\"",
-  "Revoke \"{name}\"? Any program using it stops working on its next request, and the token cannot be restored.": "撤销 \"{name}\"？使用它的程序将在下一次请求时停止工作，且令牌无法恢复。"
+  "Revoke \"{name}\"? Any program using it stops working on its next request, and the token cannot be restored.": "撤销 \"{name}\"？使用它的程序将在下一次请求时停止工作，且令牌无法恢复。",
+  "for {duration}": "已 {duration}",
+  "Paused since {time}": "自 {time} 起暂停"
 }

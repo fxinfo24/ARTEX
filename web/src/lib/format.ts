@@ -37,6 +37,24 @@ export function formatDurationMs(ms: number): string {
 }
 
 /**
+ * How long a task has been paused, from its `paused_at` (unix seconds) and a
+ * reference `now` (unix seconds; 0 = the current clock): "42s", "3m", "3h 07m",
+ * "2d 3h". "" when there is no recorded pause start (rows from before the
+ * stamp existed), so callers render nothing rather than "paused for 0s".
+ */
+export function formatPausedFor(pausedAt: number | undefined, nowSec = 0): string {
+  if (!pausedAt || pausedAt <= 0) return "";
+  const now = nowSec > 0 ? nowSec : Math.floor(Date.now() / 1000);
+  const sec = Math.max(0, now - pausedAt);
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ${String(m % 60).padStart(2, "0")}m`;
+  return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+/**
  * Short local timestamp: "11-26 14:03:22" (month-day hour:minute:second in the UI locale).
  * `seconds: false` drops the seconds, `year: true` prefixes a 2-digit year, and a
  * missing value renders as `empty`.

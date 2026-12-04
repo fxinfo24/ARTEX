@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/norma/permission"
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/fxinfo24/ARTEX/agent"
 	"github.com/fxinfo24/ARTEX/db"
 	"github.com/fxinfo24/ARTEX/intercept"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // jsonResult marshals v to a JSON tool result.
@@ -394,7 +394,7 @@ func (s *Server) toolPauseTask() actool.CoreTool {
 			if !ok {
 				return actool.Errorf("task not found: " + a.TaskID), nil
 			}
-			if _, err := s.applyTaskControlWithCause(t, "pause", agent.AbortPausedByOrchestrator); err != nil {
+			if _, err := s.applyTaskControlWithCause(t, "pause", agent.AbortPausedByOrchestrator, "agent:orchestrator"); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 			return actool.Text("task paused: " + a.TaskID), nil

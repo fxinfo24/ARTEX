@@ -164,7 +164,9 @@ func (s *Server) bridgeControl(ctx context.Context, req chatbridge.Request, acti
 	if t == nil {
 		return reply
 	}
-	result, err := s.applyTaskControl(t, action)
+	// Attribute the pause/resume to the chat user rather than the console
+	// session: /pause from a bridge is not the operator clicking a button.
+	result, err := s.applyTaskControl(t, action, "chat:"+req.Kind+":"+req.UserID)
 	if err != nil {
 		// applyTaskControl's errors are the operator-facing reasons the web UI
 		// shows too ("task is already paused").

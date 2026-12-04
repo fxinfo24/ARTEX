@@ -199,8 +199,14 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused bool) (queued
 			"the task is waiting on the concurrency queue or for its admission status to commit; this execution has stopped, and intents are claimed again only once it holds a run slot"))
 	}
 
+	// The persisted status records the run, not the last thing the engine did: a
+	// task is "created" until a run is admitted, "running" while one is executing,
+	// and terminal once it ends. A task that goes into the concurrency queue keeps
+	// its previous status because it has not started; paused/queued have their own
+	// columns. Writing this is what lets a restart tell a task that was executing
+	// from one that only existed.
 	status := lifecycle.Status
-	if wasTerminal {
+	if wasTerminal || !shouldQueue {
 		status = "running"
 	}
 	if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued); err != nil {
@@ -358,7 +364,8 @@ func (s *Server) reconcileConcurrency() {
 		if !s.engine.beginTaskOperation(task.ID) {
 			continue
 		}
-		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, lifecycle.Status, false, mode, false); err != nil {
+		// Dequeued means it starts now, so the row records the run.
+		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, "running", false, mode, false); err != nil {
 			s.engine.decInflight(task.ID)
 			continue
 		}

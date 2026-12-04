@@ -38,6 +38,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { formatPausedFor, formatShortDateTime } from "@/lib/format";
 import type { LLMProfile, Task } from "@/lib/types";
 
 import { AssetsTab } from "./_tabs/assets-tab";
@@ -103,7 +104,11 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
       : (activeProfile?.name ?? (activeID ? t("Config #{id}", { id: activeID }) : t("Follow default config")));
   const activeIndex = chain.indexOf(activeID);
   const backupCount = activeIndex >= 0 ? Math.max(0, chain.length - activeIndex - 1) : 0;
-  const currentTitle = [currentLabel, activeProfile?.model, backupCount > 0 ? t("{count} backups", { count: backupCount }) : ""]
+  const currentTitle = [
+    currentLabel,
+    activeProfile?.model,
+    backupCount > 0 ? t("{count} backups", { count: backupCount }) : "",
+  ]
     .filter(Boolean)
     .join(" · ");
   let editorDescription = t(
@@ -169,7 +174,9 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
         >
           <BrainIcon data-icon="inline-start" />
           <span className="hidden max-w-36 truncate lg:inline">{currentLabel}</span>
-          {!task.llm_rotate && backupCount > 0 && <span className="hidden text-muted-foreground xl:inline">+{backupCount}</span>}
+          {!task.llm_rotate && backupCount > 0 && (
+            <span className="hidden text-muted-foreground xl:inline">+{backupCount}</span>
+          )}
         </Button>
       </PopoverTrigger>
       <PopoverContent ref={popoverContentRef} align="start" className="w-[min(28rem,calc(100vw-2rem))] gap-4 p-4">
@@ -330,7 +337,9 @@ function TaskDetailInner() {
   if (!task) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
-        <p className="text-muted-foreground">{loaded ? t("Task {id} was deleted, archived, or does not exist", { id }) : t("Loading…")}</p>
+        <p className="text-muted-foreground">
+          {loaded ? t("Task {id} was deleted, archived, or does not exist", { id }) : t("Loading…")}
+        </p>
         {loaded && (
           <Button asChild variant="outline">
             <Link href="/function/tasks">
@@ -346,7 +355,9 @@ function TaskDetailInner() {
   const terminal = ["done", "failed", "timeout"].includes(task.status);
   const archiveLifecycleEligible = terminal || paused || task.status === "paused";
   const canArchive = archiveLifecycleEligible && !task.archive_blocked_by_task_id;
-  let archiveDisabledReason = task.queued ? t("Queued tasks must be paused first") : t("Running tasks must be paused first");
+  let archiveDisabledReason = task.queued
+    ? t("Queued tasks must be paused first")
+    : t("Running tasks must be paused first");
   if (archiveLifecycleEligible && task.archive_blocked_by_task_id) {
     archiveDisabledReason = t(
       "The task is directly inherited by unarchived task #{id}; archive the dependent task first",
@@ -397,6 +408,17 @@ function TaskDetailInner() {
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
           <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
           <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
+          {/* A paused run is durable, not stuck: show how long the pause has lasted. */}
+          {paused && formatPausedFor(task.paused_at) !== "" && (
+            <span
+              className="text-xs text-muted-foreground tabular-nums whitespace-nowrap"
+              title={t("Paused since {time}", {
+                time: formatShortDateTime((task.paused_at ?? 0) * 1000, { seconds: false }),
+              })}
+            >
+              {t("for {duration}", { duration: formatPausedFor(task.paused_at) })}
+            </span>
+          )}
           {canArchive ? (
             <AlertDialog>
               <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>
@@ -405,7 +427,7 @@ function TaskDetailInner() {
                   <AlertDialogTitle>{t("Archive task #{id}?", { id: task.id })}</AlertDialogTitle>
                   <AlertDialogDescription>
                     {t(
-                      "The task graph, related records, exclusive assets and traffic, working files, and LLM history will be compressed into cold storage. Once archiving completes, restore it from the \"Archived\" tab of the task list.",
+                      'The task graph, related records, exclusive assets and traffic, working files, and LLM history will be compressed into cold storage. Once archiving completes, restore it from the "Archived" tab of the task list.',
                     )}
                   </AlertDialogDescription>
                 </AlertDialogHeader>
@@ -423,7 +445,13 @@ function TaskDetailInner() {
               <TooltipContent>{archiveDisabledReason}</TooltipContent>
             </Tooltip>
           )}
-          <Button size="sm" variant="outline" onClick={() => void extendTaskTimeout(900)} disabled={terminal} title={t("Extend task timeout by 15 minutes")}>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void extendTaskTimeout(900)}
+            disabled={terminal}
+            title={t("Extend task timeout by 15 minutes")}
+          >
             {t("+15m")}
           </Button>
           <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>

@@ -20,6 +20,7 @@ export interface Task {
   completed_unix?: number; // completed_at as unix seconds (0/undef if unfinished)
   last_activity_unix?: number; // unix seconds of the last activity (0/undef if none)
   paused?: boolean;
+  paused_at?: number; // unix seconds when the current pause began; absent when not paused
   queued?: boolean;
   active?: boolean;
   in_flight?: number;
@@ -1473,7 +1474,6 @@ export type TaskCredential = TaskCredentialInput & {
   created_at: string;
   updated_at: string;
 };
-
 
 export interface AssetInterceptRule {
   id: number;

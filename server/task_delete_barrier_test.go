@@ -113,7 +113,7 @@ func TestTaskLifecycleRechecksDeleteBarrierAfterConcLock(t *testing.T) {
 	pauseDone := make(chan error, 1)
 	go func() {
 		close(started)
-		_, err := s.applyTaskControl(task, "pause")
+		_, err := s.applyTaskControl(task, "pause", "ARTEX")
 		pauseDone <- err
 	}()
 	<-started

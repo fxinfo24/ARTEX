@@ -2807,5 +2807,7 @@
   "aegis-dispatcher": "aegis-dispatcher",
   "Created the API token \"{name}\"": "API tokenı \"{name}\" oluşturuldu",
   "Revoked the API token \"{name}\"": "API tokenı \"{name}\" iptal edildi",
-  "Revoke \"{name}\"? Any program using it stops working on its next request, and the token cannot be restored.": "\"{name}\" iptal edilsin mi? Kullanan her program bir sonraki isteğinde çalışmayı durdurur ve token geri getirilemez."
+  "Revoke \"{name}\"? Any program using it stops working on its next request, and the token cannot be restored.": "\"{name}\" iptal edilsin mi? Kullanan her program bir sonraki isteğinde çalışmayı durdurur ve token geri getirilemez.",
+  "for {duration}": "{duration} süredir",
+  "Paused since {time}": "{time} tarihinden beri duraklatıldı"
 }

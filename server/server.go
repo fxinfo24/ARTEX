@@ -25,6 +25,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/norma/llm"
+	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Autumn-27/norma/transcript"
 	"github.com/fxinfo24/ARTEX/agent"
 	"github.com/fxinfo24/ARTEX/archivestore"
 	"github.com/fxinfo24/ARTEX/db"
@@ -34,9 +37,6 @@ import (
 	"github.com/fxinfo24/ARTEX/llmrec"
 	"github.com/fxinfo24/ARTEX/report"
 	"github.com/fxinfo24/ARTEX/traffic"
-	"github.com/Autumn-27/norma/llm"
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
 )
 
 // BuildVersion is the backend application version, injected from cmd/artex at
@@ -380,11 +380,32 @@ func (s *Server) restoreTaskRuntimes() {
 	// only the active UI task left other non-queued tasks counted as concurrency
 	// occupants without live loops, which could permanently block the persistent
 	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
+	var resumed, waiting, pausedCount, wasRunning int
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
-		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+		if isTerminalStatus(lifecycle.Status) {
+			continue
+		}
+		if lifecycle.Status == "running" {
+			wasRunning++
+		}
+		switch {
+		case lifecycle.Paused:
+			pausedCount++
+		case lifecycle.Queued:
+			waiting++
+		default:
+			resumed++
+		}
+		if !lifecycle.Queued {
 			s.engine.Run(s.ctx, t)
 		}
+	}
+	// One line saying what came back, so "everything was frozen overnight" can be
+	// checked against the record instead of guessed from an empty activity feed.
+	if resumed+waiting+pausedCount > 0 {
+		log.Printf("[startup] restored %d unfinished task(s): %d resumed, %d waiting in the queue, %d still paused (%d were recorded running when ARTEX stopped)",
+			resumed+waiting+pausedCount, resumed, waiting, pausedCount, wasRunning)
 	}
 }
 
@@ -1333,6 +1354,12 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 	// Queued tasks: only set active for viewing; the engine is not started (the concurrency cap holds, reconcile fills freed slots).
 	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued {
 		s.engine.Run(s.ctx, t)
+		// Opening a task starts its planner without an admission, so record the run
+		// here too: a row that still says "created" while the engine works is a lie,
+		// and that row is exactly what a restart reads back.
+		if err := s.m.SetTaskRunning(t.ID); err != nil {
+			log.Printf("[task] %s could not record the running status: %v", t.ID, err)
+		}
 	}
 	writeJSON(w, 200, map[string]any{"active": req.ID})
 }
@@ -1355,7 +1382,7 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "action must be pause|resume")
 		return
 	}
-	result, err := s.applyTaskControl(t, req.Action)
+	result, err := s.applyTaskControl(t, req.Action, actorFrom(r))
 	if err != nil {
 		writeErr(w, 409, err.Error())
 		return

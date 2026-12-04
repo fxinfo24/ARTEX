@@ -42,6 +42,10 @@ type Task struct {
 	ParentRef     string     `json:"parent_ref,omitempty"` // parent task id (recorded by orchestration spawn; empty=top level)
 	CreatedAt     time.Time  `json:"created_at"`
 	CompletedAt   *time.Time `json:"completed_at,omitempty"` // when it entered a terminal state (done/failed/timeout); nil for non-terminal
+	// PausedAt is when the current pause began; nil when the task is not paused.
+	// It is the durable counterpart of Paused: a task paused for hours reads as
+	// paused rather than as a run that quietly stopped.
+	PausedAt *time.Time `json:"paused_at,omitempty"`
 	// Task-level timeout (see the task-level timeout and wrap-up design doc).
 	TimeoutSeconds int `json:"timeout_seconds"` // 0=no time limit
 	// Per-task run budget caps (agent/budget.go). 0 = inherit the instance
@@ -402,11 +406,12 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(budget_tokens,0), COALESCE(budget_turns,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(created_by,'')`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(budget_tokens,0), COALESCE(budget_turns,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(created_by,''), paused_at`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.BudgetTokens, &t.BudgetTurns, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.CreatedBy); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds,
+		&t.BudgetTokens, &t.BudgetTurns, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.CreatedBy, &t.PausedAt); err != nil {
 		return nil, err
 	}
 	t.Pinned = t.PinnedAt != nil
@@ -494,9 +499,28 @@ func (d *DB) GetTask(id int64) (*Task, error) {
 	return t, nil
 }
 
-// SetPaused persists a task's paused flag.
+// SetTaskRunning records that a task's engine is executing. It is a no-op for a
+// task already recorded as running and for a terminal one: opening a finished run
+// in the console must not reopen it. Returning won=false means the row was left
+// alone, so the caller does not lie in memory about what the row says.
+func (d *DB) SetTaskRunning(id int64) (won bool, err error) {
+	res, err := d.Exec(`UPDATE tasks SET status='running'
+ WHERE id=$1 AND deleted_at IS NULL AND status NOT IN ('running','done','failed','timeout')`, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// SetPaused persists a task's paused flag together with the paused_at stamp the
+// dashboard reads: set when the pause begins, cleared when it lifts. It returns
+// the stamp so the caller can mirror it without a second read.
 func (d *DB) SetPaused(id int64, paused bool) error {
-	_, err := d.Exec(`UPDATE tasks SET paused=$1 WHERE id=$2`, paused, id)
+	_, err := d.Exec(`UPDATE tasks
+	SET paused=$1,
+	    paused_at=CASE WHEN $1 THEN COALESCE(paused_at, now()) ELSE NULL END
+	WHERE id=$2`, paused, id)
 	return err
 }
 
