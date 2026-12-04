@@ -398,6 +398,13 @@ func (s *Server) restoreTaskRuntimes() {
 			resumed++
 		}
 		if !lifecycle.Queued {
+			// The row records the run, and recovery is what starts it here: without this
+			// a restored task kept saying "created" while its engine worked, which is the
+			// state that made a resumed task look frozen and made the line above report
+			// fewer runs than were actually executing.
+			if err := m.SetTaskRunning(t.ID); err != nil {
+				log.Printf("[startup] %s could not record the running status: %v", t.ID, err)
+			}
 			s.engine.Run(s.ctx, t)
 		}
 	}

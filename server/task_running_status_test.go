@@ -35,6 +35,18 @@ func TestAdmissionPersistsRunningStatus(t *testing.T) {
 	}
 }
 
+// Recovery is what starts a restored task's engine, so it also has to record the run:
+// otherwise a task that survived a restart keeps saying "created" while it works, which
+// is the state that made a resumed task look frozen.
+func TestRecoveryRecordsResumedRuns(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{})
+	g.s.restoreTaskRuntimes()
+	if got := g.rowStatus(t, task.ID); got != "running" {
+		t.Fatalf("persisted status after recovery = %q, want running", got)
+	}
+}
+
 // Opening a task starts its planner without an admission, so the row has to record
 // that run too; a finished run is left alone, because viewing it must not reopen it.
 func TestOpeningATaskPersistsRunningStatus(t *testing.T) {
