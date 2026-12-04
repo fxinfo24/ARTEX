@@ -96,6 +96,20 @@ Saving the chain resets their failure state. Changes do not interrupt in-flight
 calls. The rotation cursor starts again after a server restart and saving the chain
 does not reset it; the profile order and switch remain persisted.
 
+Calls are paced per **API key**, not per profile: the provider counts requests per
+credential, so two profiles that reuse a key share one schedule instead of pacing past
+each other. A rate set on the profile decides the schedule; otherwise a `:free` model uses
+the provider's documented allowance (20 requests/minute on OpenRouter, about 3.15 s
+between calls), and a cadence learned from an earlier refusal survives a restart.
+
+Refusals are not replayed blindly. One that names a per-minute window is retried once that
+window has passed; one that names a window no retry could wait out — a daily quota, say —
+is treated as final. The retry ladder stops, the compaction pass parks until the reset the
+refusal named rather than spending a fresh request on every block, and the log records
+`provider refused until its window reopens; compaction parked … until=<reset>`. Every call
+is metered in `llm_usage` with when it started and whether it succeeded, so "the quota came
+back" can be checked instead of guessed.
+
 The task creation and `PUT /api/tasks/{id}/llm` APIs accept `llm_rotate: true` alongside
 the ordered `llm_profile_ids`. Omitting `llm_rotate` on an update preserves its value.
 
