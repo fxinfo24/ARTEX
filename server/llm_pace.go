@@ -287,21 +287,69 @@ func paceFromMessage(msg string) (limit float64, reset time.Time, ok bool) {
 			limit = n
 		}
 	}
+	reset = paceResetFrom(msg)
+	return limit, reset, limit > 0 || !reset.IsZero()
+}
+
+// paceResetFrom reads the moment a refusal's window reopens: X-RateLimit-Reset
+// (an epoch in milliseconds or seconds) or Retry-After (seconds from now). Zero
+// when the message names neither.
+func paceResetFrom(msg string) time.Time {
 	if m := paceResetHeader.FindStringSubmatch(msg); m != nil {
 		if n, err := strconv.ParseInt(m[1], 10, 64); err == nil && n > 0 {
 			// Milliseconds when it looks like an epoch in ms, seconds otherwise.
 			if n > 1e12 {
-				reset = time.UnixMilli(n)
-			} else {
-				reset = time.Unix(n, 0)
+				return time.UnixMilli(n)
 			}
+			return time.Unix(n, 0)
 		}
-	} else if m := paceRetryAfter.FindStringSubmatch(msg); m != nil {
+		return time.Time{}
+	}
+	if m := paceRetryAfter.FindStringSubmatch(msg); m != nil {
 		if n, err := strconv.ParseFloat(m[1], 64); err == nil && n > 0 {
-			reset = time.Now().Add(time.Duration(n * float64(time.Second)))
+			return time.Now().Add(time.Duration(n * float64(time.Second)))
 		}
 	}
-	return limit, reset, limit > 0 || !reset.IsZero()
+	return time.Time{}
+}
+
+// refusalHold reports the instant a refusal lets work resume, for the refusals
+// that are a closed window rather than a cadence: the daily budget, whose reset
+// is hours away. A per-minute refusal is not one of these — the pacer already
+// scheduled it — and neither is a 429 that names no reset (nothing to wait for).
+//
+// This is the fact the retry layers below need: replaying a daily refusal 500ms
+// later, or once per cold block, spends a window that only reopens at the reset,
+// so it must park the caller instead of asking again.
+func refusalHold(msg string) (until time.Time, ok bool) {
+	if !rateLimitRefusal(msg) {
+		return time.Time{}, false
+	}
+	if _, _, paceable := paceFromMessage(msg); paceable {
+		return time.Time{}, false // the pacer owns this one; it is minutes, not hours
+	}
+	reset := paceResetFrom(msg)
+	if reset.IsZero() || time.Until(reset) <= paceLongestReset {
+		return time.Time{}, false
+	}
+	return reset, true
+}
+
+// refusalResume is refusalHold for an error, so callers that only have the
+// failure in hand (the compactor, the retry ladder) ask the same question.
+func refusalResume(err error) (time.Time, bool) {
+	if err == nil {
+		return time.Time{}, false
+	}
+	return refusalHold(err.Error())
+}
+
+// refusalParksWork reports whether err is a refusal naming a window no retry can
+// wait out. Every retry layer treats it as terminal: the only way to make
+// progress is to stop until the window reopens.
+func refusalParksWork(err error) bool {
+	_, parked := refusalResume(err)
+	return parked
 }
 
 func formatCount(n float64) string {

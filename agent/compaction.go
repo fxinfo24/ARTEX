@@ -43,6 +43,13 @@ type Compactor struct {
 	mu      sync.Mutex
 	running map[int64]bool
 	lastRun map[int64]time.Time
+	// holdClassify reports the instant a failed compression may be retried, for a
+	// failure that is a provider refusal naming a window (see
+	// SetHoldClassifier). nil = every failure is an ordinary one.
+	holdClassify func(error) (time.Time, bool)
+	// deniedUntil parks background compaction while the provider is refusing.
+	// Retrying each cooldown would spend the same closed window for nothing.
+	deniedUntil time.Time
 }
 
 // NewCompactor builds a compactor. prov/model are used for the §4 body LLM call
@@ -61,6 +68,47 @@ func NewCompactor(prov llm.Provider, model string) *Compactor {
 	}
 }
 
+// SetHoldClassifier wires the provider's refusal windows into the compactor: a
+// refusal that names a reset hours away parks compaction until then instead of
+// asking again every cooldown. Called once, at construction.
+func (c *Compactor) SetHoldClassifier(fn func(error) (time.Time, bool)) {
+	if c == nil {
+		return
+	}
+	c.holdClassify = fn
+}
+
+// held reports whether compaction is parked until a refusal's window reopens.
+func (c *Compactor) held() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Now().Before(c.deniedUntil)
+}
+
+// parkIfRefused records the window when err is a refusal this compactor must wait
+// out, and reports whether compaction has to stop. The hold only ever moves
+// later: a second refusal never shortens a window already known.
+func (c *Compactor) parkIfRefused(expID int64, err error) bool {
+	if c == nil || c.holdClassify == nil || err == nil {
+		return false
+	}
+	until, ok := c.holdClassify(err)
+	if !ok || until.IsZero() {
+		return false
+	}
+	c.mu.Lock()
+	learned := until.After(c.deniedUntil)
+	if learned {
+		c.deniedUntil = until
+	}
+	c.mu.Unlock()
+	if learned {
+		slog.Warn("[compaction] provider refused until its window reopens; compaction parked",
+			"exp", expID, "until", until)
+	}
+	return true
+}
+
 // OnPlannerRound is the single entry the planner calls each wake-up. It bumps the
 // round, maintains the cold stamps synchronously, then (if a threshold is hit and
 // no compaction is running / cooling down) launches a background compaction that
@@ -68,6 +116,9 @@ func NewCompactor(prov llm.Provider, model string) *Compactor {
 func (c *Compactor) OnPlannerRound(ctx context.Context, ts *db.ExplorationStore) {
 	if c == nil || c.prov == nil || ts == nil {
 		return
+	}
+	if c.held() {
+		return // the provider is refusing until a known reset: asking again now spends the closed window
 	}
 	round, uncompressed, activeDigests, err := c.maintain(ts)
 	if err != nil {
@@ -181,7 +232,9 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) {
 		return // this batch has no ≥2 connected/shared-parent block — nothing to fold (§7)
 	}
 	for _, b := range blocks {
-		c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, nil))
+		if !c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, nil)) {
+			return
+		}
 	}
 	// A minor may have pushed the segment count over M → merge in the same run.
 	if ad, e := ts.ActiveDigests(); e == nil && len(ad) >= c.m {
@@ -247,7 +300,9 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) {
 		slog.Warn("[compaction] supersede failed", "exp", ts.ID(), "err", err)
 	}
 	for _, b := range toCreate {
-		c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, active))
+		if !c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, active)) {
+			return
+		}
 	}
 }
 
@@ -255,16 +310,20 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) {
 // liveness recheck (§ concurrency): between grouping and write the graph may have
 // changed, so any member that has since gone hot (revived) is dropped from the
 // covers set. If the block dissolves below K it is skipped.
-func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) {
+//
+// It reports whether the run may continue with the next block: a provider refusal
+// that named a window (a daily budget) parks compaction and stops the run here,
+// so the remaining blocks do not each spend the same closed window.
+func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) bool {
 	body, err := c.compress(ctx, g, b, nodeByID)
 	if err != nil {
 		slog.Warn("[compaction] compress failed", "exp", ts.ID(), "block", b.Members, "err", err)
-		return
+		return !c.parkIfRefused(ts.ID(), err)
 	}
 	// Re-read fresh state and drop any member that revived while we compressed.
 	fresh, _, err := loadColdGraph(ts)
 	if err != nil {
-		return
+		return true
 	}
 	freshHot := fresh.hotSet()
 	members := make([]int64, 0, len(b.Members))
@@ -274,13 +333,14 @@ func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *c
 		}
 	}
 	if len(members) < c.params.K {
-		return // block revived out from under us — leave those nodes hot, don't fold
+		return true // block revived out from under us — leave those nodes hot, don't fold
 	}
 	final := block{Members: members, Anchors: b.Anchors}
 	payload := digestPayload(body, final, nodeByID, generation, blockSignature(final, cvers))
 	if _, err := ts.AddDigest(payload, members); err != nil {
 		slog.Warn("[compaction] add digest failed", "exp", ts.ID(), "err", err)
 	}
+	return true
 }
 
 // generationFor computes a digest's re-digestion generation (§1): 1 for a fresh fold; for a major

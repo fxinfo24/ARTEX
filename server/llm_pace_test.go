@@ -504,3 +504,77 @@ func TestWrapperDoesNotReplayAQuotaRefusal(t *testing.T) {
 		t.Fatalf("attempt count = %d, want 1 (quota belongs to failover)", fake.count())
 	}
 }
+
+// A refusal names a window in its body. A window longer than any retry can wait
+// out — the daily budget — is a hold, not a cadence: work must park until it
+// reopens instead of spending it again every few seconds until midnight.
+func TestRefusalHoldReadsOnlyWindowsNoRetryCanWaitOut(t *testing.T) {
+	reset := time.Now().Add(9 * time.Hour).Truncate(time.Second)
+	cases := []struct {
+		name string
+		msg  string
+		hold bool
+	}{
+		{"daily budget", refusalText("openrouter_free_tier_daily", 1000, reset), true},
+		{"per-minute budget", perMinuteRefusal(20, time.Now().Add(2*time.Second)), false},
+		{"refusal naming no window", `openai: status 429: {"error":{"message":"too many requests"}}`, false},
+		{"transport failure", `openai: status 502: bad gateway`, false},
+		{"window already open", refusalText("openrouter_free_tier_daily", 1000, time.Now().Add(-time.Minute)), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			until, held := refusalHold(tc.msg)
+			if held != tc.hold {
+				t.Fatalf("held=%v want %v (until=%v)", held, tc.hold, until)
+			}
+			if !held {
+				return
+			}
+			if until.Sub(reset).Abs() > time.Second {
+				t.Fatalf("hold until %v, want the named reset %v", until, reset)
+			}
+			if !refusalParksWork(errors.New(tc.msg)) {
+				t.Fatal("a held refusal must park the callers that only see the error")
+			}
+		})
+	}
+}
+
+// The inner same-provider ladder (the one above the pacer, below failover) used to
+// replay a daily refusal twice: three physical calls per attempt, spacing the
+// churn at the pacer's 3.15s. It must now ask once and stop.
+func TestSameProviderRetryDoesNotReplayADailyRefusal(t *testing.T) {
+	defer withZeroRetryBackoff()()
+	refusal := refusalText("openrouter_free_tier_daily", 1000, time.Now().Add(9*time.Hour))
+	for _, mode := range usageModes {
+		t.Run(mode.name, func(t *testing.T) {
+			p := &scriptedLLMProvider{err: errors.New(refusal)}
+			r := runLogicalCall(t.Context(), mode.stream, "daily-hold", singleProfileHooks(p, agent.RetryConfig{StreamAttempts: 2}))
+			if r.err == nil {
+				t.Fatal("daily refusal was swallowed")
+			}
+			if p.calls != 1 {
+				t.Fatalf("calls=%d, want 1: a daily refusal must not be replayed", p.calls)
+			}
+		})
+	}
+}
+
+// The per-minute refusal is the opposite case: the pacer scheduled the window, so
+// the ladder must still replay after it.
+func TestSameProviderRetryStillReplaysAPacedRefusal(t *testing.T) {
+	defer withZeroRetryBackoff()()
+	refusal := perMinuteRefusal(20, time.Now().Add(2*time.Second))
+	for _, mode := range usageModes {
+		t.Run(mode.name, func(t *testing.T) {
+			p := &scriptedLLMProvider{err: errors.New(refusal)}
+			r := runLogicalCall(t.Context(), mode.stream, "paced-replay", singleProfileHooks(p, agent.RetryConfig{StreamAttempts: 2}))
+			if r.err == nil {
+				t.Fatal("per-minute refusal was swallowed")
+			}
+			if p.calls != 3 {
+				t.Fatalf("calls=%d, want 3 (first attempt plus two replays)", p.calls)
+			}
+		})
+	}
+}

@@ -647,8 +647,9 @@ func sameProviderRetryPolicy(r agent.RetryConfig) (retries int, backoff func(int
 }
 
 // isRetryableStreamError decides whether a "pre-commit stream failure" is worth replaying on the same provider.
-// Transient transport breaks / provider overload / rate limiting recover on their own and are safe to retry; these three are not:
+// Transient transport breaks / provider overload / rate limiting recover on their own and are safe to retry; these four are not:
 //   - quota exhausted: left to profile failover, don't burn retries here in vain
+//   - a refusal naming a window no retry can wait out (a daily budget): replaying it spends the closed window again and fails the same way until the named reset
 //   - context too long: replaying the same request is useless; the harness's reactive compaction is the backstop
 //   - deterministic 4xx rejection (400/401/403/404/422): every provider would fail the same way
 func isRetryableStreamError(err error) bool {
@@ -656,6 +657,9 @@ func isRetryableStreamError(err error) bool {
 		return false
 	}
 	if isQuotaExhaustedError(err) {
+		return false
+	}
+	if refusalParksWork(err) {
 		return false
 	}
 	s := strings.ToLower(err.Error())
@@ -829,7 +833,11 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	// cold-digest §7: background compaction of cold nodes. This per-task planner set
 	// (agentsForTask) is exactly what the engine actually drives through the authoritative
 	// resolver, so the Compactor must hook in here. The planner provider goes through task routing (§4: same model as the agent, resolved with the task's LLM chain); compaction uses Complete to generate the body in one shot.
-	pl.SetCompactor(agent.NewCompactor(plannerRuntime, "task-router"))
+	compactor := agent.NewCompactor(plannerRuntime, "task-router")
+	// A refusal that names a window hours away (the daily budget) parks compaction
+	// until then: retrying it once per cold block only spends the closed window.
+	compactor.SetHoldClassifier(refusalResume)
+	pl.SetCompactor(compactor)
 	// RSI shadow mode: select evidence-backed lessons for this task. Off by
 	// default; shadow logs what would be shown, inject appends the block.
 	s.wireTaskLessons(t, wk, pl)
