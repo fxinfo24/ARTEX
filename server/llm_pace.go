@@ -189,31 +189,58 @@ func (p *llmPacer) stateLocked(key string) *paceState {
 	return st
 }
 
-// wait blocks until this key may start a request, reserving the slot so that
+// wait blocks until this key may start a request, claiming the slot so that
 // concurrent callers queue behind each other instead of all passing at once.
+//
+// The claim schedules from the instant the slot is handed out, which is early: it
+// is the caller's own start that reaches the provider, and that can be later than
+// the claim by however long the goroutine takes to get there. `started` reports
+// the real instant and pushes the schedule back by the difference, so the spacing
+// holds between calls that were sent, not between slots that were promised.
 func (p *llmPacer) wait(ctx context.Context, key string) error {
+	for {
+		p.mu.Lock()
+		st := p.stateLocked(key)
+		now := time.Now()
+		if !st.next.After(now) {
+			// The slot is free: take it. This is the reservation.
+			if st.interval > 0 {
+				st.next = now.Add(st.interval)
+			}
+			p.mu.Unlock()
+			return nil
+		}
+		d := st.next.Sub(now)
+		p.mu.Unlock()
+		t := time.NewTimer(d)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err()
+		case <-t.C:
+			// Re-check: a caller that started late, or another caller that claimed
+			// the slot while this one slept, may have pushed the schedule further out.
+		}
+	}
+}
+
+// started records when a request actually left for the provider and moves the
+// schedule to one interval after that instant. Without it the next call is spaced
+// from the slot this one was promised, and a late wake-up (scheduling, GC, a slow
+// request build) eats the difference out of the provider's window. Ignored when the
+// budget is unpaced.
+func (p *llmPacer) started(key string, at time.Time) {
+	if p == nil {
+		return
+	}
 	p.mu.Lock()
-	st := p.stateLocked(key)
-	at := time.Now()
-	if st.next.After(at) {
-		at = st.next
+	defer p.mu.Unlock()
+	st := p.byKey[key]
+	if st == nil || st.interval <= 0 {
+		return
 	}
-	st.next = at
-	if st.interval > 0 {
-		st.next = at.Add(st.interval)
-	}
-	p.mu.Unlock()
-	d := time.Until(at)
-	if d <= 0 {
-		return nil
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
+	if next := at.Add(st.interval); next.After(st.next) {
+		st.next = next
 	}
 }
 
@@ -430,6 +457,7 @@ func (p pacedProvider) Stream(ctx context.Context, req llm.CompletionRequest) it
 				yield(llm.StreamEvent{}, err)
 				return
 			}
+			p.pace.started(p.key, time.Now())
 			committed := false
 			var attemptErr error
 			var errEvent llm.StreamEvent
@@ -468,6 +496,7 @@ func (p pacedProvider) Complete(ctx context.Context, req llm.CompletionRequest) 
 		if err := p.pace.wait(ctx, p.key); err != nil {
 			return llm.Message{}, "", llm.Usage{}, err
 		}
+		p.pace.started(p.key, time.Now())
 		msg, raw, usage, err := p.inner.Complete(ctx, req)
 		if err == nil {
 			return msg, raw, usage, nil

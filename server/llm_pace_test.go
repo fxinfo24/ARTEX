@@ -79,6 +79,62 @@ func TestPacerLearnsThePerMinuteLimitAndSpacesCalls(t *testing.T) {
 	}
 }
 
+// The live ledger showed one pair of calls 3.064s apart under a 3.15s cadence: a
+// caller reached the provider later than the slot it was handed, and the schedule
+// only knew about the slot. The spacing must be measured from the call that left.
+func TestPacerMeasuresSpacingFromTheActualStart(t *testing.T) {
+	p := newTestPacer()
+	p.seed(testBudget, 600, "test") // 100ms a call, widened by the margin
+	interval := p.intervalFor(testBudget)
+
+	if err := p.wait(context.Background(), testBudget); err != nil {
+		t.Fatal(err)
+	}
+	// The call reaches the provider a while after its slot: a slow wake-up must
+	// not shrink the gap to the next call.
+	time.Sleep(3 * interval / 5)
+	p.started(testBudget, time.Now())
+
+	start := time.Now()
+	if err := p.wait(context.Background(), testBudget); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed < interval-interval/10 {
+		t.Fatalf("next call started %v after the late one, want it spaced %v from the start that left", elapsed, interval)
+	}
+}
+
+// A caller already asleep for its slot must re-check after an earlier call starts
+// late: otherwise it wakes at the old instant and starts inside the window.
+func TestPacerHoldsAWaitingCallerWhenAnEarlierCallStartsLate(t *testing.T) {
+	p := newTestPacer()
+	p.seed(testBudget, 600, "test")
+	interval := p.intervalFor(testBudget)
+
+	if err := p.wait(context.Background(), testBudget); err != nil {
+		t.Fatal(err)
+	}
+	at := make(chan time.Time, 1)
+	go func() {
+		if err := p.wait(context.Background(), testBudget); err != nil {
+			t.Error(err)
+		}
+		at <- time.Now()
+	}()
+	time.Sleep(interval / 3)
+	startedAt := time.Now()
+	p.started(testBudget, startedAt)
+
+	select {
+	case woke := <-at:
+		if gap := woke.Sub(startedAt); gap < interval*9/10 {
+			t.Fatalf("waiting call started %v after the late one, want the full %v", gap, interval)
+		}
+	case <-time.After(5 * interval):
+		t.Fatal("waiting call never started")
+	}
+}
+
 func TestPacerSchedulesPastThePerMinuteReset(t *testing.T) {
 	p := newTestPacer()
 	reset := time.Now().Add(150 * time.Millisecond)
