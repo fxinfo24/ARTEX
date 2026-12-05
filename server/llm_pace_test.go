@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"math"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -133,6 +135,113 @@ func TestPacerHoldsAWaitingCallerWhenAnEarlierCallStartsLate(t *testing.T) {
 	case <-time.After(5 * interval):
 		t.Fatal("waiting call never started")
 	}
+}
+
+// loadRecordedTimeline reads the start offsets (ms) of the 232 calls recorded on
+// the live stack between 09:09:15Z and 09:36:26Z on 2026-12-05.
+func loadRecordedTimeline(t *testing.T) []int64 {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/pacing-timeline-2026-12-05.txt")
+	if err != nil {
+		t.Fatalf("read timeline: %v", err)
+	}
+	var out []int64
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		n, err := strconv.ParseInt(line, 10, 64)
+		if err != nil {
+			t.Fatalf("bad timeline line %q: %v", line, err)
+		}
+		out = append(out, n)
+	}
+	if len(out) < 200 {
+		t.Fatalf("timeline has %d offsets, want the recorded 232", len(out))
+	}
+	return out
+}
+
+// The live ledger's 231 gaps had one pair 3.064s apart under a 3.15s cadence, and
+// that pair is in this file. Replaying the recorded arrivals, the pacer must never
+// release two calls closer than 3.1s: the 3.064s entry is pushed out to the full
+// interval instead of being repeated.
+func TestPacerReplaysTheRecordedTimeline(t *testing.T) {
+	p := newTestPacer()
+	p.seed(testBudget, 20, "recorded cadence") // 3.15s, the interval the ledger shows
+	interval := p.intervalFor(testBudget)
+	if interval != 3150*time.Millisecond {
+		t.Fatalf("interval = %v, want 3150ms", interval)
+	}
+
+	base := time.Date(2026, 12, 5, 9, 9, 15, 0, time.UTC)
+	var released []time.Time
+	pushed := 0
+	for _, off := range loadRecordedTimeline(t) {
+		// The caller arrives when the recorded call started; when the slot is not
+		// free it waits, exactly as wait() does.
+		now := base.Add(time.Duration(off) * time.Millisecond)
+		for {
+			at, ok := p.claim(testBudget, now)
+			if ok {
+				if now.Sub(base) > time.Duration(off)*time.Millisecond {
+					pushed++
+				}
+				p.started(testBudget, now)
+				released = append(released, now)
+				break
+			}
+			now = at
+		}
+	}
+
+	if len(released) != len(loadRecordedTimeline(t)) {
+		t.Fatalf("released %d of %d calls", len(released), len(loadRecordedTimeline(t)))
+	}
+	if pushed == 0 {
+		t.Fatal("no arrival was held back: the replay reproduced the schedule it was meant to fix")
+	}
+	min := time.Duration(math.MaxInt64)
+	for i := 1; i < len(released); i++ {
+		gap := released[i].Sub(released[i-1])
+		if gap < 3100*time.Millisecond {
+			t.Fatalf("call %d started %v after the previous one, under the 3.1s bar (recorded gap was %v)",
+				i, gap, time.Duration(loadRecordedTimeline(t)[i]-loadRecordedTimeline(t)[i-1])*time.Millisecond)
+		}
+		min = minDur(min, gap)
+	}
+	if min < interval {
+		t.Fatalf("smallest gap %v, want at least the %v interval", min, interval)
+	}
+	t.Logf("replayed %d recorded calls: smallest gap %v, %d arrival(s) held back", len(released), min, pushed)
+
+	// The pair the ledger flagged, with its measured numbers: the planner call of
+	// 09:09:28.456 left 86ms after its slot, the compactor arrived 3.064s later
+	// and the old schedule let it start there. It must now wait out the interval
+	// from the start that left.
+	q := newTestPacer()
+	q.seed(testBudget, 20, "recorded cadence")
+	const lateness = 86 * time.Millisecond
+	t0 := base
+	if _, ok := q.claim(testBudget, t0); !ok {
+		t.Fatal("first call was not free to start")
+	}
+	q.started(testBudget, t0.Add(lateness))
+	at, ok := q.claim(testBudget, t0.Add(3064*time.Millisecond))
+	if ok {
+		t.Fatal("the recorded 3.064s arrival started immediately: the flagged pair can still occur")
+	}
+	if want := t0.Add(lateness + interval); !at.Equal(want) {
+		t.Fatalf("the 3.064s arrival must wait for %v, got %v", want.Sub(t0), at.Sub(t0))
+	}
+}
+
+func minDur(a, b time.Duration) time.Duration {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 func TestPacerSchedulesPastThePerMinuteReset(t *testing.T) {

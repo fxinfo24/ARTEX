@@ -199,20 +199,11 @@ func (p *llmPacer) stateLocked(key string) *paceState {
 // holds between calls that were sent, not between slots that were promised.
 func (p *llmPacer) wait(ctx context.Context, key string) error {
 	for {
-		p.mu.Lock()
-		st := p.stateLocked(key)
-		now := time.Now()
-		if !st.next.After(now) {
-			// The slot is free: take it. This is the reservation.
-			if st.interval > 0 {
-				st.next = now.Add(st.interval)
-			}
-			p.mu.Unlock()
+		at, ok := p.claim(key, time.Now())
+		if ok {
 			return nil
 		}
-		d := st.next.Sub(now)
-		p.mu.Unlock()
-		t := time.NewTimer(d)
+		t := time.NewTimer(time.Until(at))
 		select {
 		case <-ctx.Done():
 			t.Stop()
@@ -222,6 +213,24 @@ func (p *llmPacer) wait(ctx context.Context, key string) error {
 			// the slot while this one slept, may have pushed the schedule further out.
 		}
 	}
+}
+
+// claim is the scheduling decision on its own: at instant now, may this caller
+// start? When it may, the slot is taken (this is the reservation) and the answer is
+// (now, true). When it may not, the answer is the instant to come back at,
+// (next, false). Keeping it free of timers lets the recorded timeline be replayed
+// in a test without sleeping.
+func (p *llmPacer) claim(key string, now time.Time) (at time.Time, ok bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.stateLocked(key)
+	if st.next.After(now) {
+		return st.next, false
+	}
+	if st.interval > 0 {
+		st.next = now.Add(st.interval)
+	}
+	return now, true
 }
 
 // started records when a request actually left for the provider and moves the
