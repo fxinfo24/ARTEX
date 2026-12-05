@@ -86,6 +86,11 @@ when a profile's provider is built.
 - Spacing follows the start that left — the pacer schedules the next call one interval after the
   attempt actually reached the provider (`started`), not after the slot it was handed, so a slow
   wake-up cannot squeeze the next call into the window.
+- Pacing counts requests, so it cannot pre-empt a **token** budget. The shared free pools answer
+  `429 tpm_rate_limit_exceeded` with no `X-RateLimit-*` and no `Retry-After`; nothing there names a
+  cadence or a reset, so the pacer learns nothing from it and the same-provider ladder waits on the
+  minute scale instead (`backoffForFailure`, 20 s then 40 s) rather than replaying into the closed
+  minute at 0.5 s. A profile's `ConnectInterval`/`StreamInterval` still applies as a floor.
 
 ## 6. Providers configured from the environment
 

@@ -379,7 +379,7 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			}
 			if callErr != nil && ctx.Err() == nil &&
 				attempt < retries && isRetryableStreamError(callErr) {
-				backoff := backoffOf(attempt)
+				backoff := backoffForFailure(callErr, attempt, backoffOf(attempt))
 				log.Printf("[task-llm] task %s non-streaming call failed, retrying on the same provider after %v (%d/%d): %v",
 					taskID, backoff, attempt+1, retries, callErr)
 				if sleepCtx(ctx, backoff) {
@@ -515,7 +515,7 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				}
 				if streamErr != nil && !committed && ctx.Err() == nil &&
 					attempt < retries && isRetryableStreamError(streamErr) {
-					backoff := backoffOf(attempt)
+					backoff := backoffForFailure(streamErr, attempt, backoffOf(attempt))
 					log.Printf("[task-llm] task %s pre-commit stream failure, retrying on the same provider after %v (%d/%d): %v",
 						taskID, backoff, attempt+1, retries, streamErr)
 					if sleepCtx(ctx, backoff) {
@@ -629,6 +629,32 @@ const sameProviderStreamRetries = 2
 // smaller cap so worker wrap-up/cancellation responsiveness is not dragged out. Exposed as variables so tests can zero the backoff.
 var sameProviderRetryBackoff = func(attempt int) time.Duration {
 	return min(500*time.Millisecond*(1<<attempt), 4*time.Second)
+}
+
+// A rate-limit refusal closes a minute, not a moment. The shared free pools answer
+// 429 tpm_rate_limit_exceeded with no X-RateLimit-* or Retry-After of any kind, so
+// the pacer cannot read a cadence out of it (paceFromMessage needs a per-minute
+// window or a reset) and the 0.5s/1s ladder above cannot outlast it: both replays
+// land inside the same closed minute and the call fails on the third attempt, which
+// is what failed a task at goal decomposition. These two waits are the ladder a
+// refusal gets instead — long enough to cross a minute boundary, bounded so a
+// persistently rate-limited provider still fails the call inside a minute.
+// Variables so tests can zero them, like sameProviderRetryBackoff.
+var (
+	rateLimitRetryWait    = 20 * time.Second
+	rateLimitRetryWaitCap = 40 * time.Second
+)
+
+// backoffForFailure lifts the wait for a rate-limit refusal to the minute scale and
+// leaves every other failure on the ladder it was given. A configured interval is a
+// floor, not a ceiling: it normally exists to slow jitter retries down, never to
+// replay a refusal into the window that just closed.
+func backoffForFailure(err error, attempt int, base time.Duration) time.Duration {
+	if err == nil || !rateLimitRefusal(err.Error()) {
+		return base
+	}
+	wait := min(rateLimitRetryWait<<attempt, rateLimitRetryWaitCap)
+	return max(wait, base)
 }
 
 // sameProviderRetryPolicy resolves which same-provider retry parameters this call

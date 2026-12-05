@@ -58,8 +58,13 @@ func accumulateStreamForTest(ctx context.Context, stream func(context.Context, l
 // duration of a (serial) test and returns a restore func for defer.
 func withZeroRetryBackoff() func() {
 	prev := sameProviderRetryBackoff
+	prevWait, prevCap := rateLimitRetryWait, rateLimitRetryWaitCap
 	sameProviderRetryBackoff = func(int) time.Duration { return 0 }
-	return func() { sameProviderRetryBackoff = prev }
+	rateLimitRetryWait, rateLimitRetryWaitCap = 0, 0
+	return func() {
+		sameProviderRetryBackoff = prev
+		rateLimitRetryWait, rateLimitRetryWaitCap = prevWait, prevCap
+	}
 }
 
 // flakyThenOKProvider fails its first failCount stream attempts pre-commit
@@ -550,6 +555,51 @@ func TestTaskLLMStreamDoesNotRetryDeterministicRejection(t *testing.T) {
 	}
 	if provider.calls != 1 {
 		t.Fatalf("deterministic 4xx must not be retried: provider calls=%d, want 1", provider.calls)
+	}
+}
+
+// The refusal that failed task 26 at goal decomposition (2026-12-05 12:59:37Z): the
+// upstream shared pool answered 429 with a token-per-minute code and no headers, so
+// the pacer can read no cadence and no reset out of it, and the 0.5s/1s ladder
+// replayed it into the same closed minute.
+const sharedPoolRefusal = `openai: status 429: {"error":{"message":"Provider returned error","code":429,` +
+	`"metadata":{"raw":"baidu/ernie-5.5-flash-preview:free is temporarily rate-limited upstream. ` +
+	`Please retry shortly, or add your own provider key to use your own limits",` +
+	`"provider_error_code":"tpm_rate_limit_exceeded","limit_source":"upstream_provider_shared_pool"}}}`
+
+func TestRateLimitRefusalWaitsOutTheMinute(t *testing.T) {
+	// Not parallel: the waits are package variables, like the retry ladder's.
+	refused := errors.New(sharedPoolRefusal)
+	base := sameProviderRetryBackoff(0)
+
+	first := backoffForFailure(refused, 0, base)
+	second := backoffForFailure(refused, 1, base)
+	if first != rateLimitRetryWait || second != min(2*rateLimitRetryWait, rateLimitRetryWaitCap) {
+		t.Fatalf("waits = %v then %v, want %v then %v", first, second,
+			rateLimitRetryWait, min(2*rateLimitRetryWait, rateLimitRetryWaitCap))
+	}
+	if first != 20*time.Second || second != 40*time.Second {
+		t.Fatalf("default waits = %v then %v, want the documented 20s then 40s", first, second)
+	}
+	// A whole minute has to be crossable inside the default two retries, or the
+	// ladder still replays a refusal into the window that just closed.
+	if total := first + second; total < time.Minute {
+		t.Fatalf("total retry wait %v cannot cross the closed minute", total)
+	}
+}
+
+func TestBackoffLeavesOtherFailuresAndConfiguredFloorsAlone(t *testing.T) {
+	base := sameProviderRetryBackoff(2)
+	if got := backoffForFailure(errors.New("openai: status 502: bad gateway"), 1, base); got != base {
+		t.Fatalf("transient server fault wait = %v, want the ladder's %v", got, base)
+	}
+	if got := backoffForFailure(nil, 0, base); got != base {
+		t.Fatalf("no error wait = %v, want %v", got, base)
+	}
+	// A configured interval is a floor: it may slow the refusal down further, never
+	// shorten it back into the closed window.
+	if got := backoffForFailure(errors.New(sharedPoolRefusal), 0, 90*time.Second); got != 90*time.Second {
+		t.Fatalf("configured 90s floor became %v", got)
 	}
 }
 
