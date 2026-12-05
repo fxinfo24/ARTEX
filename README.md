@@ -1104,7 +1104,9 @@ flowchart TB
 
 For the code-level map (execution flow, trust boundaries, decisions) see
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); for startup, configuration precedence,
-backup and key rotation see [docs/OPS.md](docs/OPS.md).
+backup and key rotation see [docs/OPS.md](docs/OPS.md); for how a tool call is allowed,
+denied or held for approval — the decision order, timeouts and pending requests — see
+[docs/interception.md](docs/interception.md).
 
 ---
 

@@ -1034,6 +1034,9 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
       <p className="text-muted-foreground text-sm">
         {t("Expand a record to view the tool request and approval decision, along with the context and execution result at the time.")}
       </p>
+      <p className="text-muted-foreground text-sm">
+        {t("Rules decide first, highest priority first; the fallback judge only sees calls no rule matched; only an ask waits for you. The decision order, timeouts and target pins are documented in docs/interception.md.")}
+      </p>
       <FieldGroup className="flex-row flex-wrap items-end gap-3" aria-label={t("Approval record filters")}>
         <Field className="w-full sm:w-40">
           <FieldLabel htmlFor={`${filterID}-status`}>{t("Approval status")}</FieldLabel>
