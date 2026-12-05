@@ -149,3 +149,61 @@ database before that work was rebased onto upstream and renumbered to
 `0019_task_budget.sql`. Deleting that single orphan row let 0015–0019 apply: 0015–0017
 created the chat-bridge tables and the fact-capture repair function, 0018–0019 were
 no-ops over objects already present.
+
+## 7. Activity outbox
+
+The exploration activity feed must never lose an entry because one insert failed.
+When `AppendActivity` fails, the entry is queued in `activity_outbox`
+(`exploration_id`, `payload`, `attempts`, `last_error`, `cause`) and replayed by
+`FlushActivityOutbox` (`db/activity_outbox.go:55`) in id order.
+
+What to know when reading it:
+
+- Each replay runs the activity insert and the outbox `DELETE` in **one
+transaction**, so a crash cannot leave the entry stored and still queued
+(duplicates are not possible).
+- A row that still fails stays queued with `attempts` incremented, and the flush
+moves on to the next row — one stuck entry never blocks the rest of the feed.
+- After **5** failed attempts the row is **dropped** and logged:
+  `ERROR [activity] outbox entry dropped outbox_id=… exploration_id=…`
+  (`activityOutboxMaxAttempts`, `db/activity_outbox.go:12`). A payload that
+  cannot be decoded is discarded silently instead.
+- The outbox is per exploration, so a growing `activity_outbox` count means
+  inserts are failing for that exploration. Check the table for `last_error`
+  before assuming the feed is intact:
+
+```bash
+docker exec -i artex-postgres-1 sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+  -c "SELECT exploration_id, count(*), max(attempts) FROM activity_outbox GROUP BY 1 ORDER BY 2 DESC"'
+```
+
+An `outbox entry dropped` log line means entries **were lost** — the feed is
+incomplete for that exploration. It is a signal to fix the underlying insert
+error (usually a constraint or a size limit on the payload), not a benign warning.
+
+## 8. Side questions (`/btw`)
+
+Side questions let the operator ask the agent a question mid-run, answered from an
+immutable snapshot of the main context. Full behaviour is in `sidequestion/README.md`;
+the operational facts are:
+
+- **Limits:** one running request per parent session, at most four per service
+  process, 120 s timeout per request. A side question runs on its own cancellation
+  context and does not cancel, pause or alter the main agent or its tool calls.
+- **Snapshots:** published at request start, on complete replies and at run
+  terminal states, flushed every 250 ms. If a session has no snapshot yet, the main
+  agent must run once before a side question can be answered — context is not
+  rebuilt from UI activity records.
+- **Restart:** leftover `running` requests are marked `interrupted` on startup, with
+  their partial answer and usage kept. They are **not** replayed; ask again.
+- **Cancel/clear:** `POST /api/side-questions/{requestID}/cancel` stops the running
+  request. Clearing deletes the side history but keeps the snapshot. Closing the
+  panel or dropping SSE does not cancel the model request.
+- **Archive/delete:** task archiving blocks new side requests, stops the main flow,
+  then cancels and waits for side persistence; archives are v3 and still restore
+  v1/v2 ones without side tables. Deleting the parent cascades to side data.
+- Side answers never enter the main transcript, activity stream or task graph.
+  Each request takes its credentials from the current model configuration at
+  request time and keeps a non-sensitive identity digest, so rotating a key does
+  not need a restart, but deleting or re-pointing the profile means the main agent
+  must run once to refresh the snapshot before the next question.

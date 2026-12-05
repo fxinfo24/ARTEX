@@ -40,7 +40,7 @@ numbered migrations from `db/migrations/*.sql`, recording name + SHA-256 in
 | `mcphttp` | MCP client | HTTP/SSE transport for configured MCP servers |
 | `notify` | Outbound notifications | Email, webhook, Telegram, Feishu, DingTalk with masking and SSRF guards |
 | `report` | Deliverables | Markdown, CSV and JSON rendering of findings |
-| `sidequestion` | Operator Q&A | Asks a human mid-run and suspends intent until answered |
+| `sidequestion` | Operator Q&A (`/btw`) | The operator asks the agent, answered from an immutable snapshot of the main context; it never owns an agent session or tool executor. See `sidequestion/README.md` |
 | `skills/` | Skill definitions | One `SKILL.md` per subdirectory, loaded from `SkillDir()` |
 
 The frontend lives in `web/` (Next.js 16, React 19) and is embedded into the Go
@@ -125,5 +125,6 @@ pages; `/api/*` keeps its own `requireAuth` 401.
 - `docs/compaction.md` for how cold regions of the exploration graph are folded into digests
   and what the planner then sees.
 - `docs/llm-profiles.md` for a profile's rate and retry fields, their defaults and precedence.
+- `docs/interception.md` for the allow/deny/ask gate, its timeouts and the approval flow.
 - `docs/traffic-rewrite-rules.md` for the rewrite engine.
 - `scripts/verify.sh` to reproduce the CI checks locally.
