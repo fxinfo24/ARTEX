@@ -194,6 +194,8 @@ the operational facts are:
   terminal states, flushed every 250 ms. If a session has no snapshot yet, the main
   agent must run once before a side question can be answered — context is not
   rebuilt from UI activity records.
+- **Output cap:** `ARTEX_BTW_MAX_OUTPUT_TOKENS` sets the answer budget and is read once at
+  startup; values outside 256–32768 (or unparseable) are ignored and the built-in default applies.
 - **Restart:** leftover `running` requests are marked `interrupted` on startup, with
   their partial answer and usage kept. They are **not** replayed; ask again.
 - **Cancel/clear:** `POST /api/side-questions/{requestID}/cancel` stops the running

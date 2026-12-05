@@ -83,3 +83,24 @@ when a profile's provider is built.
   for each replay.
 - Tests — `server/llm_pace_test.go` covers the replay ladder, the paced wait and the "a daily refusal
   is not replayed" rule; `db/llmretry_test.go` covers the override/default layering and clamping.
+- Spacing follows the start that left — the pacer schedules the next call one interval after the
+  attempt actually reached the provider (`started`), not after the slot it was handed, so a slow
+  wake-up cannot squeeze the next call into the window.
+
+## 6. Providers configured from the environment
+
+Precedence is persisted config **then** environment (`server/server.go:323`): these variables only
+configure a fresh install, or a database that has no saved provider. A profile saved in the console
+always wins.
+
+| Variable | Meaning |
+| --- | --- |
+| `ARTEX_LLM_PROVIDER` | `anthropic` \| `openai` \| `openai-responses` \| `ollama`; inferred from the key names when empty |
+| `ARTEX_LLM_MODEL` | Model id; the provider's default otherwise |
+| `ARTEX_LLM_BASE_URL` | Endpoint (ollama defaults to `localhost:11434/v1`) |
+| `ARTEX_LLM_PROXY` | `http`/`https`/`socks5` proxy for the model call |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | Credentials; unused by ollama |
+| `ARTEX_LLM_STREAM` | Streaming is the default; `false`, `0` or `off` makes env-configured calls non-streaming |
+
+A non-streaming provider is not an unpaced one: the same pacer, refusal handling and replay ladder
+apply, and `llm_usage` records every attempt the same way.

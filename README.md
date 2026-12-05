@@ -265,7 +265,9 @@ worker remains confined to the intent it claimed.
   off via `ask_operator`; press **Take over**, complete it in the view, and **Hand back** so the agent
   continues in the same tab (an idle operator lock or `ask_operator` hold expires automatically after
   `-shared-browser-lock-timeout` / `ARTEX_SHARED_BROWSER_LOCK_TIMEOUT`, default `15m`). Profiles are
-  isolated per task or chat session under `<data>/browser-profiles/<scope>`, CDP is isolated over
+  isolated per task or chat session under `<data>/browser-profiles/<scope>`, the binary comes from
+  `ARTEX_BROWSER_EXECUTABLE` when set (else the newest Playwright-installed Chromium, else
+  `chromium`/`chrome` on `PATH`), CDP is isolated over
   `--remote-debugging-pipe` (Unix) behind a per-run token-authenticated server proxy so agent `Bash`
   cannot drive Chromium directly, and traffic capture trusts only ARTEX's recording CA SPKI pin rather
   than disabling certificate verification. Residual risk: because Playwright MCP runs under the same
@@ -311,6 +313,16 @@ worker remains confined to the intent it claimed.
 - **Untrusted-output boundary (on by default)**: tool results are framed between nonce-tagged
   markers so the model treats them as data, not instructions. Disable with
   `ARTEX_UNTRUSTED_BOUNDARY=0`.
+- **Tool catalog projection**: `ARTEX_TOOL_RAG=1` narrows the tool list each model call sees to the
+  ones its query can use (`ARTEX_TOOL_RAG_TOPK`, default `12`), keeping core and deferred tools and
+  passing catalogs under 20 tools through whole. It only ever removes tools, never adds one, and is
+  off unless enabled; a scoring failure falls back to the full catalog.
+- **Capability ledger strictness**: intents declare the capabilities they gain and consume. By
+  default a conflict only warns (`[capability] shadow flag`); `ARTEX_CAPABILITY_STRICT=1` makes an
+  intent that consumes a closed capability, or declares no gains, be rejected at `add_intent`.
+- **Private model endpoints**: `POST /api/llm/models` refuses loopback and private addresses unless
+  `ARTEX_LLM_PRIVATE_ENDPOINTS` lists them as exact `host:port` entries (comma-separated, e.g.
+  `127.0.0.1:11434,host.docker.internal:11434`). Unset means public endpoints only.
 - **Scoped API tokens**: a program can drive tasks without holding the operator password. A token
   is a named principal with an explicit scope list (`tasks:create`, `tasks:read`, `tasks:scope`,
   `tasks:control`, `traffic:read`); any route outside that list is refused, it cannot approve a
