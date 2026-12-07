@@ -382,3 +382,49 @@ func TestTrimErrKeepsValidUTF8(t *testing.T) {
 		t.Fatalf("trimErr = %q (%d bytes), want at most 300 bytes plus …", got, len(got))
 	}
 }
+
+// A 400 that blames the MODEL rather than the request must move to the next
+// profile. This is the shape that wedged tasks 28/29: the chain head was a
+// decisions-only model, every chat call came back 400, and the 400 was treated as
+// terminal, so the task died with a head that could never have answered.
+func TestFailoverOnModelCapabilityBadRequest(t *testing.T) {
+	decider := &fakeProv{name: "decider", errs: []error{errors.New(
+		`openai: status 400: {"error":{"message":"perplexity/pplx-decider-v1.3:free is a decisions model and cannot be used with the chat/completions endpoint. Use the /api/alpha/decisions endpoint instead.","code":400}}`)}}
+	b := okProv("b", "hello")
+	reg := NewRegistry(nil, nil)
+	p := New([]*Member{member(1, "decider", 10, decider), member(2, "b", 5, b)}, reg)
+
+	text, err := drain(p.Stream(context.Background(), llm.CompletionRequest{}))
+	if err != nil {
+		t.Fatalf("stream failed: %v (a model that cannot serve chat should fail over)", err)
+	}
+	if text != "hello" {
+		t.Fatalf("text = %q, want the healthy profile's output", text)
+	}
+	if decider.calls != 1 {
+		t.Fatalf("refusing profile called %d times, want 1", decider.calls)
+	}
+	if !reg.IsOpen(1) {
+		t.Fatal("a model that cannot serve this endpoint is deterministic: its breaker should have opened")
+	}
+}
+
+// Request-shaped 400s stay terminal: a malformed or over-long request fails the
+// same way everywhere, so failing over would burn a healthy profile for nothing.
+func TestNoFailoverOnRequestBadRequest(t *testing.T) {
+	bad := &fakeProv{name: "bad", errs: []error{errors.New(
+		`openai: status 400: {"error":{"message":"messages: field required","code":400}}`)}}
+	b := okProv("b", "hello")
+	reg := NewRegistry(nil, nil)
+	p := New([]*Member{member(1, "bad", 10, bad), member(2, "b", 5, b)}, reg)
+
+	if _, err := drain(p.Stream(context.Background(), llm.CompletionRequest{})); err == nil {
+		t.Fatal("stream succeeded, want the terminal 400")
+	}
+	if b.calls != 0 {
+		t.Fatalf("healthy profile called %d times: a malformed request must not fail over", b.calls)
+	}
+	if reg.IsOpen(1) {
+		t.Fatal("a malformed request must not trip the breaker")
+	}
+}

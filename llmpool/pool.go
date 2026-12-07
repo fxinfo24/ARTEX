@@ -226,8 +226,12 @@ func statusOf(err error) int {
 //
 // Never fails over on context cancellation — that's the user stopping a task or a
 // task-level timeout, and burning a backup key on it would both waste credit and
-// pollute the run's termination diagnosis. Never on 400 either: a malformed or
-// over-long request fails identically everywhere.
+// pollute the run's termination diagnosis. A 400 usually means a malformed or
+// over-long request, which fails identically everywhere, so it stays terminal —
+// except when the body says the profile's MODEL cannot serve this endpoint (a
+// decisions-only model on a chat endpoint, a model with no provider, an unknown
+// slug). That is a property of the member, not the request, and it is exactly what
+// the next member in the chain may do fine.
 func shouldFailover(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
@@ -239,7 +243,7 @@ func shouldFailover(ctx context.Context, err error) bool {
 	case code == 0:
 		return true // no status → transport-level failure (reset / DNS / timeout)
 	case code == 400:
-		return false // bad or over-long request: identical everywhere
+		return isModelCapabilityFailure(err)
 	case code == 401, code == 402, code == 403, code == 404, code == 408, code == 429:
 		return true
 	case code >= 500:
@@ -255,8 +259,39 @@ func isHardFailure(err error) bool {
 	switch statusOf(err) {
 	case 401, 402, 403, 404:
 		return true
+	case 400:
+		// A model that cannot serve this endpoint is deterministic for this profile:
+		// one refusal is enough to stop leading the chain with it.
+		return isModelCapabilityFailure(err)
 	}
 	return false
+}
+
+// modelCapabilityRe matches 400 bodies that blame the MODEL rather than the
+// request: an endpoint mismatch, a slug with no provider behind it, or a slug the
+// provider does not know. Anything else in a 400 — a malformed message array, an
+// over-long prompt, a rejected parameter — is request-shaped and stays terminal.
+//
+// This exists because a chain whose head cannot serve chat at all otherwise wedges
+// every call: the 400 is not failover-eligible, so the pool exhausts with the head's
+// error and the task dies on a model that never had a chance of answering.
+var modelCapabilityRe = regexp.MustCompile(`(?i)(` +
+	`is a decisions model` +
+	`|cannot be used with the [a-z0-9/_\-]+ endpoint` +
+	`|(is )?not a chat model` +
+	`|\b(unsupported|unknown|invalid|unavailable) model\b` +
+	`|model[ _]not[ _](found|supported)` +
+	`|no endpoints found` +
+	`|does not exist or you do not have access` +
+	`)`)
+
+// isModelCapabilityFailure reports whether a 400 refuses the profile's model rather
+// than the request that was sent, and so deserves the next member of the chain.
+func isModelCapabilityFailure(err error) bool {
+	if statusOf(err) != 400 {
+		return false
+	}
+	return modelCapabilityRe.MatchString(err.Error())
 }
 
 // trimErr shortens an error for logs/UI — provider bodies can be long.
