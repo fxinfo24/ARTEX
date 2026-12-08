@@ -1,0 +1,168 @@
+# ARTEX — Implementation Status
+
+**Last updated:** 2026-12-08 (UTC)
+**Plan of record:** `ARTEX Codebase Analysis.md` (Dec 8, 2026) — treated as the authoritative task list, with every claim re-checked against the code before changing anything.
+**Branch:** `pr-clean-path` · base commit at start of this pass: `ca7b6f9`
+
+## Project status
+
+| Question | Answer |
+| --- | --- |
+| Builds? | Yes — `go build ./...` clean |
+| Tests? | `./agent`, `./llmpool`, `./db` pass; `./server` has 6 **pre-existing** failures in `isolation_root_linux_test.go` (see Validation log) |
+| Starts? | Yes — container `artex-artex-1` running, image rebuilt this pass |
+| vets? | `go vet` clean on changed packages |
+
+Overall: the analysis found no Critical issue and four High ones. The High items are **infrastructure/operator decisions** (host reachability, cross-engagement isolation, allow-by-default execution control, backups). Code-level items that can be fixed safely in this repository without changing product behaviour have been implemented below; the rest are recorded as remaining work with the reason they were not done blind.
+
+## Scope and source of truth
+
+- `ARTEX Codebase Analysis.md` is the task list. Its findings were verified against the code; where the analysis was already stale or differs, the difference is recorded in the task tracker below (e.g. **F-15 is partially fixed already** — the quality lookup fails loudly, the other three lookups do not).
+- No breaking API changes were made. No public response shapes were altered except where a failure path previously returned a misleading 200/Markdown.
+- Nothing was pushed. Commits are local.
+
+## Task tracker
+
+| ID | Task | Status | Files changed | Validation | Notes |
+| --- | --- | --- | --- | --- | --- |
+| F-05 | Operator upload follows an agent-planted symlinked `uploads` dir | Completed | `server/chatupload.go`, `server/chatupload_confine_test.go` | `go test ./server -run Upload` | Dir is now resolved with `resolveWithinRoot`; symlink outside the run dir is refused |
+| F-07 | Saved LLM key survives a base-URL change and is sent to the new host | Completed | `db/config.go`, `db/config_keyclear_test.go` | `go test ./db -run KeyClear` (temp PG) | Key + hint cleared for **any** endpoint change, not just Bedrock |
+| F-15 | Report hides database errors | Completed | `server/server.go` | `go test ./server -run Report` | Findings/counts/coverage lookups now fail the request like the quality lookup already did |
+| F-18 | Password change skips the origin check | Completed | `server/auth.go`, `server/auth_test.go` | `go test ./server -run ChangePassword` | Same `sameOrigin` rule as every other cookie-authenticated write |
+| F-24 | Shutdown can be cut off | Completed | `docker-compose.yml` | `docker compose config` | `stop_grace_period: 40s` > 10 s HTTP + 15 s drain |
+| F-32 | Upstream fork references | Completed | `server/update_check.go`, `docker-compose.ghcr.yml`, `web/src/app/(main)/_components/main-content.tsx` | grep, `tsc` | Points at `fxinfo24/ARTEX` |
+| F-04 | Backups miss live volumes and keys | Completed | `scripts/backup.sh` | `bash -n`, `shellcheck`, dry run | Backs up named volumes from inside the container and `keys/` |
+| F-30 | No console error boundary | Completed | `web/src/app/error.tsx`, `web/src/app/global-error.tsx` | `tsc`, `next build` (static export) | Route + root boundaries |
+| F-13 | Key-like MCP URL echoed into logs | Completed | `mcphttp/client.go`, `mcphttp/client_test.go` | `go test ./mcphttp` | Rejected URL is no longer reproduced in the error |
+| F-01 | Agent reaches host services via `host.docker.internal` | Remaining — operator decision | `docker-compose.yml` | — | Removing the alias can break a local-model workflow; see Remaining work |
+| F-02 | No isolation between engagements | Remaining — architectural | `server/execpriv_unix.go`, `data/` | — | Needs per-task uid/sandbox; cannot be done safely as a drive-by patch |
+| F-03 | Execution control is allow-by-default | Remaining — operator decision | `db/tasks.go`, `guard/`, `intercept/` | — | Default-on target gate would stall the two running scans; needs a product decision |
+| F-06, F-08, F-09 | Token exposure, extension token, `tasks:create` scope | Remaining | `server/auth.go`, `server/apitokens.go`, `extension/` | — | Auth redesign; out of scope for a single pass |
+| F-10 | No retention for sensitive data | Remaining | `llm_records`, `data/transcripts`, `server_logs` | — | Needs retention policy + operator choice of window |
+| F-11 | LLM supply failing | Partially completed | `llmpool/`, profiles | live logs | Non-chat profile excluded; 400-on-model now fails over; second-key gap remains |
+| F-12 | Client data to free-tier models | Remaining — policy | LLM profiles | — | Product/legal decision, not code |
+| F-14 | Task creation is not atomic | Not started | `server/server.go:1980-2020` | — | Needs a transaction across task + credentials; deferred to avoid a broad refactor |
+| F-16, F-17, F-19–F-23, F-25–F-29, F-31, F-33–F-41 | See analysis | Remaining / Deferred | — | — | Recorded in Remaining work with reasons |
+
+## Detailed implementation log
+
+### F-05 — upload directory confinement (Completed)
+
+- **Problem.** `chatUpload` did `os.MkdirAll(<run dir>/uploads)` and wrote into it. The run directory is writable by the agent (uid 10001), so an agent could create `uploads` as a symlink to a directory it cannot normally write (e.g. `skills/`), and the root server would then create files there. The final file was already opened no-follow; the directory component was not checked.
+- **Change.** `server/chatupload.go` gained `ensureUploadDir(root, base)`: it resolves `<run dir>/uploads` relative to the server work dir with the existing `resolveWithinRoot` primitive, refuses a component whose real target leaves that root, creates the directory (and the run dir, for the staging scope that does not pre-create it), then resolves again so a swap between check and mkdir cannot slip through. `uniqueUploadPath`/`saveUpload` continue to use the no-follow final open.
+- **Why this approach.** `resolveWithinRoot` is the project's existing confinement helper (used by skills and workspace), so the fix follows established behaviour instead of adding a parallel mechanism.
+- **Residual risk.** `mkdir` + `open` is still two syscalls; a determined attacker racing the server between the second resolve and the open is not fully excluded without `openat2`. Recorded as a risk below.
+
+### F-07 — saved key must not follow an endpoint change (Completed)
+
+- **Problem.** `SaveProfile`'s empty-key UPDATE cleared `api_key` only when the new format was `bedrock-gateway` **and** the endpoint changed. Saving a normal profile with a new base URL and a blank key kept the old key, which the runtime then sent to the new host.
+- **Change.** `db/config.go` clears `api_key` and `api_key_hint` whenever `format <> $2 OR COALESCE(base_url,'') <> $3`, for every format. A model-only edit leaves the key alone.
+- **Compatibility.** A user who changes a base URL must re-enter the key. That is the intended, safe behaviour and matches the UI message the test endpoint already gives.
+
+### F-15 — report must not paper over database errors (Completed)
+
+- **Problem.** `getReport` discarded errors from the findings, asset-count and coverage lookups. A database fault rendered a report claiming zero findings.
+- **Change.** All three now abort with `500 report unavailable: … retry`, matching the quality lookup that already did this. The response is generated on demand, so failing is safe and retryable.
+
+### F-18 — password change origin check (Completed)
+
+- **Problem.** `/api/auth/*` is exempt from `requireAuth`, so `authChangePassword` accepted a cookie-authenticated cross-origin POST.
+- **Change.** The handler now applies the same `cookieAuthenticated(r) && !sameOrigin(r)` refusal as every other state-changing cookie request. Bearer-token callers are unaffected.
+
+### F-24 — shutdown grace (Completed)
+
+- **Problem.** The server allows 10 s HTTP + 15 s drain, but Compose default is 10 s, so Docker killed the process mid-drain on restarts.
+- **Change.** `stop_grace_period: 40s` on the `artex` service.
+
+### F-32 — fork references (Completed)
+
+- **Problem.** Update checks, the GHCR compose file and the console's release link pointed at `BaaRai/ARTEX`, the upstream fork.
+- **Change.** All three now reference `fxinfo24/ARTEX` (the actual origin remote).
+
+### F-04 — backups of live state (Completed)
+
+- **Problem.** `--with-data` archived host `./data`, which is empty when the desktop override mounts named volumes; `keys/` was never included, and without `secret.key` the encrypted columns cannot be restored.
+- **Change.** `scripts/backup.sh --with-data` now archives the Compose volumes from inside the container (`artex_data`, `artex_keys`, `artex_skills`, discovered from `docker compose config --volumes`), falls back to the bind-mounted `./data` when volumes are not in use, and always writes `keys/` (which holds the encryption key) into the archive. Rotation covers both kinds.
+
+### F-30 — console error boundaries (Completed)
+
+- **Problem.** No `error.tsx` or `global-error.tsx`, so a render error blanked the console with no recovery.
+- **Change.** Added route-level and root-level boundaries with a reload action, matching the console's Tailwind conventions.
+
+### Test fixtures invalidated by the `report_finding` name rule (Completed)
+
+- **Problem.** The earlier `report_finding` change (commit `b4d177b`) requires a
+  non-empty `name`. Four database-backed test fixtures still called the tool without
+  one: `server/finding_workflow_test.go` (4 calls), `agent/cadence_budget_test.go` (1)
+  and `agent/finding_recorder_test.go` (4). Those tests skip when no PostgreSQL is
+  configured, so a DSN-less run hid them; with a real database they failed with
+  `name is required`.
+- **Change.** Each fixture now passes a name. No production behaviour changed.
+- **Validation.** `go test ./agent` and `go test ./server` with the temp PostgreSQL are
+  green apart from the six pre-existing isolation failures.
+
+### F-13 — MCP URL no longer echoed (Completed)
+
+- **Problem.** An invalid MCP URL was reproduced verbatim in the error, which the startup discovery logs and `server_logs` retains. The live value was a 32-character credential-like string.
+- **Change.** `mcphttp/client.go` reports the shape of the failure (missing scheme, no host, length) without the value.
+- **Note.** Rotation of the stored ScopeSentry value is an operator action and remains outstanding.
+
+## Remaining work
+
+| ID | What remains | Why | Recommended next step | Risk | Priority |
+| --- | --- | --- | --- | --- | --- |
+| F-01 | Remove `host.docker.internal`, or allow only the local-model port | Needs to know whether a local model is used from the host | Decide, then restrict the alias to `host.docker.internal:<port>` | Agent can attack other local databases | High |
+| F-02 | Per-task uid/sandbox, 0700 dirs | Architectural; all tasks share uid 10001 and one home | Design a per-task executor uid or sandbox | Cross-client data exposure | High |
+| F-03 | Default target gate on, judge fail-to-ask | Turning it on now stalls the two running scans until an operator approves every command | Product decision, then enable for new tasks | Unreviewed commands run against any host | High |
+| F-06 | HttpOnly cookie sessions, drop `?token=`, server-side logout | Auth redesign, touches console, SSE, extension | Design session model | Token theft via URL/history | Medium |
+| F-08/F-09 | Ingest-only scope; constrained `tasks:create` | Machine API redesign | Add scope + field allowlist + expiry | Leaked token launches scans | Medium |
+| F-10 | Retention windows for `llm_records`, transcripts, logs | Needs an operator-chosen window | Add a scheduled prune with configurable age | Disk growth, client data retention | Medium |
+| F-12 | Provider data policy | Legal/product | Confirm zero-retention routes for engagements | Client data to free models | Medium |
+| F-14 | Atomic task creation (task + credentials in one transaction) | Crosses `manager`/`db` boundaries; a partial refactor risks doubling tasks | Wrap create + credential upsert in one tx with a test | Orphan tasks on bad credentials | Medium |
+| F-16 | Non-superuser DB role | Needs migration + grant work and a restart | Separate runtime/migration roles | Any SQL bug is server-wide | Medium |
+| F-17 | Proxy authentication | Needs client credential rollout to agent and extension | Add per-install credential, unpublish 8788 | Local relay abuse | Medium |
+| F-19/F-20 | CORS and CSP tightening | Static export + inline scripts make a strict CSP a behaviour change | Test in a browser before shipping | Token reachable cross-origin | Low |
+| F-25/F-26/F-27 | Stream overflow signal, panic supervision, 500 text hygiene | Broad, touches many handlers | One handler family at a time | Console gaps, crash | Low |
+| F-29 | CI gates, Dependabot coverage, pinned actions | Workflow churn; wants a CI run to validate | Add Biome/audit/coverage + pin actions | Supply-chain drift | Low |
+| F-31 | Memory/CPU/PID limits | Needs capacity numbers for real scans | Measure a scan, then set limits | Runaway scan starves host | Medium |
+| F-33 | Image revision label | Build pipeline change | Pass `ARTEX_REVISION` in the build | Runs untraceable build | Low |
+| F-34 | Triage bot in fork | Workflow change | Disable or restrict trigger | Third-party text to a model with write rights | Low |
+| F-35–F-41 | File splits, schema consolidation, mock backend, naming, API types | Large refactors | Schedule separately | Review cost | Info |
+
+## Validation log
+
+All Go commands ran in the pinned toolchain image (`golang:1.26.11`); database-backed
+tests ran against a disposable PostgreSQL 16 container on a private Docker network
+(`artex-testnet`), never against the live stack.
+
+| Command | Result |
+| --- | --- |
+| `gofmt -l server db mcphttp agent` | clean |
+| `go build ./...` | pass |
+| `go vet ./server ./db ./mcphttp ./agent` | pass |
+| `go test ./mcphttp ./llmpool` | pass |
+| `go test ./db` (temp PG) | pass, incl. the new key-clearing test |
+| `go test ./agent` (temp PG) | pass after naming 4 fixtures that the earlier `report_finding` name rule had invalidated |
+| `go test ./server` (temp PG) | 6 failures, all `isolation_root_linux_test.go`, **pre-existing**: reproduced at base commit `ca7b6f9` in a separate worktree (`exit status 126: Permission denied` — the test binary cannot exec itself as the dropped uid under this Docker mount) |
+| `go test ./server -run TestEnsureUploadDir|TestChatUpload512MiB...` | pass |
+| `go test ./server -run TestChangePasswordRefusesCrossOriginCookie` | pass (403 without/with foreign Origin, 200 for `Sec-Fetch-Site: same-origin`, bearer unaffected) |
+| `go test ./server -run TestReportFailsWhenALookupFails` | pass — log line `[report] task=… findings: sql: database is closed` proves the new branch fired |
+| `go test ./db -run TestSaveProfileClearsKeyWhenEndpointChanges` | pass; **non-vacuity proven** by temporarily restoring the old SQL, which fails with `key survived an endpoint change` |
+| `docker run koalaman/shellcheck:stable scripts/backup.sh` | no warnings (only the pre-existing info-level SC2012 in `prune`, which CI tolerates via `-S warning`) |
+| `bash -n scripts/backup.sh` | pass |
+| `bash scripts/backup.sh --with-data --keep 2 --output-dir /tmp/artex-bk` | pass — wrote db 257 MB, data 209 MB (from the `artex_data` volume the old script missed), keys 4 KB with `secret.key` at mode 0600, skills 84 KB |
+| `docker compose config` | valid with `stop_grace_period: 40s` |
+| `npx tsc --noEmit` (web) | pass |
+| `npm run build` (web, static export) | pass — all routes exported, no warnings |
+
+The two new error boundaries are client components, so Next compiles them into the
+route bundle rather than the static route table; `tsc` and the production build both
+accepted them. They were **not** exercised by triggering a runtime error in a browser,
+so their rendered output is unverified beyond compilation.
+
+## Risks and recommendations
+
+- **Upload confinement (F-05)** removes the directory-symlink path but not a TOCTOU race between the second resolve and the `open`. Closing that fully needs `openat2(RESOLVE_BENEATH)`; the current fix makes the attack require winning a race rather than planting a link.
+- **Version/finding quality.** Three of six findings in the latest scans were version-inversion false positives. Guards added this session (`report_finding` name + version consistency) refuse the internally-contradictory claims; they cannot verify advisory data.
+- **Single provider key.** Both chat profiles share one OpenRouter account, so one daily cap still stops every task. A second account or provider key is the only real fix.
+- **Test coverage** is strong in `server`/`db`/`agent` but absent in `web/src`; the console changes here are not covered by component tests.
