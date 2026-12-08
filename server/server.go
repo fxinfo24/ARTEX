@@ -1977,6 +1977,13 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid task-level intercept rules: "+err.Error())
 		return
 	}
+	creds := make([]db.TaskCredentialInput, 0, len(req.Credentials))
+	for _, c := range req.Credentials {
+		creds = append(creds, db.TaskCredentialInput{
+			Domain: c.Domain, Username: c.Username, Password: c.Password,
+			Source: "user", Note: c.Note,
+		})
+	}
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
@@ -1984,6 +1991,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		BudgetTokens: req.BudgetTokens, BudgetTurns: req.BudgetTurns,
 		CoverageEnabled: req.CoverageEnabled,
 		InterceptRules:  interceptRules,
+		Credentials:     creds,
 		LLMRotate:       req.LLMRotate,
 		TargetGate:      req.TargetGate,
 		CreatedBy:       actor,
@@ -1997,24 +2005,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "linked company not found or invalid")
 			return
 		}
+		if errors.Is(err, db.ErrTaskCredentialInvalid) {
+			writeErr(w, 400, "invalid credential: domain and username are required")
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
 	log.Printf("[task] created task #%s «%s» goal: %s (by %s)", t.ID, req.Description, req.Goal, actor)
-	// Task credentials (#3): rows land after the task row commits; a bad entry
-	// fails the whole request so the UI never shows a half-configured task.
-	if len(req.Credentials) > 0 {
-		taskNum, _ := strconv.ParseInt(t.ID, 10, 64)
-		for _, c := range req.Credentials {
-			if _, err := s.m.PG().UpsertTaskCredential(taskNum, db.TaskCredentialInput{
-				Domain: c.Domain, Username: c.Username, Password: c.Password,
-				Source: "user", Note: c.Note,
-			}); err != nil {
-				writeErr(w, 400, "invalid credential for "+c.Domain+": "+err.Error())
-				return
-			}
-		}
-	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
 	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)

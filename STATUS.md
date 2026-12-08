@@ -35,13 +35,13 @@ Overall: the analysis found no Critical issue and four High ones. The High items
 | F-30 | No console error boundary | Completed | `web/src/app/error.tsx`, `web/src/app/global-error.tsx` | `tsc`, `next build` (static export) | Route + root boundaries |
 | F-13 | Key-like MCP URL echoed into logs | Completed | `mcphttp/client.go`, `mcphttp/client_test.go` | `go test ./mcphttp` | Rejected URL is no longer reproduced in the error |
 | F-01 | Agent reaches host services via `host.docker.internal` | Done (this pass) | `docker-compose.yml`, `docker-compose.host-model.yml`, `README.md` | compose config validation | Default host-gateway alias removed; opt-in single-port `llm-host` forwarder added |
-| F-02 | No isolation between engagements | Remaining — architectural | `server/execpriv_unix.go`, `data/` | — | Needs per-task uid/sandbox; cannot be done safely as a drive-by patch |
+| F-02 | No isolation between engagements | Remaining — architectural (partial hardening this pass) | `server/execpriv_unix.go`, `data/`, `traffic/traffic.go` | `go build` | Traffic `_index`/`_ca` dirs tightened to 0700 root; full per-task uid/sandbox still required |
 | F-03 | Execution control is allow-by-default | Done (this pass) | `db/tasks.go`, `db/schema.sql`, `server/orchestration.go`, server/db tests | `go test ./db` pass; server suite rerun in progress | New tasks default gate-on; explicit false/legacy rows preserved; spawn inherits caller gate |
 | F-06, F-08, F-09 | Token exposure, extension token, `tasks:create` scope | Remaining | `server/auth.go`, `server/apitokens.go`, `extension/` | — | Auth redesign; out of scope for a single pass |
 | F-10 | No retention for sensitive data | Remaining | `llm_records`, `data/transcripts`, `server_logs` | — | Needs retention policy + operator choice of window |
 | F-11 | LLM supply failing | Partially completed | `llmpool/`, profiles | live logs | Non-chat profile excluded; 400-on-model now fails over; second-key gap remains |
 | F-12 | Client data to free-tier models | Remaining — policy | LLM profiles | — | Product/legal decision, not code |
-| F-14 | Task creation is not atomic | Not started | `server/server.go:1980-2020` | — | Needs a transaction across task + credentials; deferred to avoid a broad refactor |
+| F-14 | Task creation is not atomic | Completed | `db/tasks.go`, `db/task_credentials.go`, `server/server.go` | `go build`, `go test ./db` | Credentials now inserted in the same transaction as the task; a bad entry rolls back the whole task |
 | F-16, F-17, F-19–F-23, F-25–F-29, F-31, F-33–F-41 | See analysis | Remaining / Deferred | — | — | Recorded in Remaining work with reasons |
 
 ## Detailed implementation log
@@ -113,13 +113,13 @@ Overall: the analysis found no Critical issue and four High ones. The High items
 | ID | What remains | Why | Recommended next step | Risk | Priority |
 | --- | --- | --- | --- | --- | --- |
 | F-01 | *(done this pass)* Removed unconditional host gateway alias; opt-in `docker-compose.host-model.yml` forwards one host port as `llm-host` | Operators using a host model must opt in to the override | Verify host-model workflow with the override when needed | — | Resolved (default narrowed) |
-| F-02 | Per-task uid/sandbox, 0700 dirs | Architectural; all tasks share uid 10001 and one home | Design a per-task executor uid or sandbox | Cross-client data exposure | High |
+| F-02 | Partially hardened this pass: traffic `_index`/`_ca` dirs tightened to 0700 root | Per-task uid/sandbox still required for true isolation | Design a per-task executor uid or sandbox | Cross-client data exposure | High |
 | F-03 | *(done this pass)* New tasks default gate-on (`nil`/omitted => on; explicit `false` disables). Existing rows preserved. | Running scans keep their stored gate value; new scans need operator approvals unless created with `target_gate:false` | Monitor operator UX for approval volume | — | Resolved for new tasks |
 | F-06 | HttpOnly cookie sessions, drop `?token=`, server-side logout | Auth redesign, touches console, SSE, extension | Design session model | Token theft via URL/history | Medium |
 | F-08/F-09 | Ingest-only scope; constrained `tasks:create` | Machine API redesign | Add scope + field allowlist + expiry | Leaked token launches scans | Medium |
 | F-10 | Retention windows for `llm_records`, transcripts, logs | Needs an operator-chosen window | Add a scheduled prune with configurable age | Disk growth, client data retention | Medium |
 | F-12 | Provider data policy | Legal/product | Confirm zero-retention routes for engagements | Client data to free models | Medium |
-| F-14 | Atomic task creation (task + credentials in one transaction) | Crosses `manager`/`db` boundaries; a partial refactor risks doubling tasks | Wrap create + credential upsert in one tx with a test | Orphan tasks on bad credentials | Medium |
+| F-14 | *(done this pass)* Credentials inserted in the same transaction as the task; a bad entry rolls back the whole task | Existing tests pass; add a rollback test later | — | Resolved |
 | F-16 | Non-superuser DB role | Needs migration + grant work and a restart | Separate runtime/migration roles | Any SQL bug is server-wide | Medium |
 | F-17 | Proxy authentication | Needs client credential rollout to agent and extension | Add per-install credential, unpublish 8788 | Local relay abuse | Medium |
 | F-19/F-20 | CORS and CSP tightening | Static export + inline scripts make a strict CSP a behaviour change | Test in a browser before shipping | Token reachable cross-origin | Low |

@@ -189,6 +189,10 @@ type TaskCreateOptions struct {
 	CoverageEnabled *bool
 	// InterceptRules are task-level asset interception rules, written into task_intercept_rules in the same transaction as the task at creation.
 	InterceptRules []TaskInterceptRuleInput
+	// Credentials are test accounts to store with the task. They are validated
+	// and inserted in the same transaction as the task so a bad entry does not
+	// leave an orphan task behind.
+	Credentials []TaskCredentialInput
 	// CreatedBy records the principal behind the request (see Task.CreatedBy).
 	// Empty leaves the column at its default.
 	CreatedBy string
@@ -305,6 +309,9 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 		return nil, err
 	}
 	if err := insertTaskInterceptRules(tx, t.ID, opts.InterceptRules); err != nil {
+		return nil, err
+	}
+	if err := insertTaskCredentials(tx, t.ID, opts.Credentials); err != nil {
 		return nil, err
 	}
 	if len(opts.LLMProfileIDs) == 0 {

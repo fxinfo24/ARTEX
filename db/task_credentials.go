@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
@@ -81,6 +82,31 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
 	c.Password = in.Password
 	return c, err
+}
+
+func insertTaskCredentials(tx *sql.Tx, taskID int64, creds []TaskCredentialInput) error {
+	for _, in := range creds {
+		n, err := in.normalize()
+		if err != nil {
+			return err
+		}
+		pass, err := sealSecret(colCredPass, n.Password)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO task_credentials (task_id, domain, username, password, source, note)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			ON CONFLICT (task_id, domain, username) DO UPDATE
+			SET password = EXCLUDED.password,
+			    source   = EXCLUDED.source,
+			    note     = CASE WHEN EXCLUDED.note = '' THEN task_credentials.note ELSE EXCLUDED.note END,
+			    updated_at = now()`,
+			taskID, n.Domain, n.Username, pass, n.Source, n.Note); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // TaskCredentials lists a task's credentials, oldest first (the user-declared
