@@ -4787,12 +4787,34 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "no active task")
 		return
 	}
-	findings, _ := t.Store.ListByKind(db.KindFinding, 1000) // pure vulnerabilities (facts are a separate KindFact and never enter the report)
-	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	counts, _ := s.m.Assets().CountsByTypeForTask(taskID)
+	// Every lookup below is load-bearing: a discarded error turns a database fault
+	// into a confident "no findings" in a client report. The report is generated on
+	// demand, so failing the request is safe and retryable.
+	findings, err := t.Store.ListByKind(db.KindFinding, 1000) // pure vulnerabilities (facts are a separate KindFact and never enter the report)
+	if err != nil {
+		log.Printf("[report] task=%s findings: %v", t.ID, err)
+		writeErr(w, 500, "report unavailable: the findings lookup failed, retry")
+		return
+	}
+	taskID, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil {
+		log.Printf("[report] task=%s id: %v", t.ID, err)
+		writeErr(w, 500, "report unavailable: invalid task id")
+		return
+	}
+	counts, err := s.m.Assets().CountsByTypeForTask(taskID)
+	if err != nil {
+		log.Printf("[report] task=%s asset counts: %v", t.ID, err)
+		writeErr(w, 500, "report unavailable: the asset count lookup failed, retry")
+		return
+	}
 	var ledger *db.CoverageLedger
 	if t.CoverageEnabled {
-		ledger, _ = s.m.Assets().CoverageLedger(taskID)
+		if ledger, err = s.m.Assets().CoverageLedger(taskID); err != nil {
+			log.Printf("[report] task=%s coverage: %v", t.ID, err)
+			writeErr(w, 500, "report unavailable: the coverage lookup failed, retry")
+			return
+		}
 	}
 	// The exploration node payload carries only name/summary/evidence/severity/
 	// vulnclass. Everything the report says about proof strength (poe level,
