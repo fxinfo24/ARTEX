@@ -98,7 +98,7 @@ func TestSeedIntentBudgetAndFirstWriteNotify(t *testing.T) {
 	}
 
 	// report_finding also wakes planner even when SetNotifyFinding is active.
-	res, err = tsx.addFinding().Call(t.Context(), json.RawMessage(`{"summary":"IDOR on upload","detail":"tenant crossover","evidence":"HTTP 200 flag1","risk":"high"}`), nil)
+	res, err = tsx.addFinding().Call(t.Context(), json.RawMessage(`{"name":"IDOR on upload","summary":"IDOR on upload","detail":"tenant crossover","evidence":"HTTP 200 flag1","risk":"high"}`), nil)
 	if err != nil || res.IsError {
 		t.Fatalf("report_finding failed: %v %s", err, res.Flatten())
 	}
