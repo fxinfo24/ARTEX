@@ -337,16 +337,19 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			if pin != nil {
 				llmIDs = []int64{*pin}
 			}
-			// Target gate: a child spawned from a gated scope is gated too, and keeps
-			// the block rules of the calling task. Read from the caller's scope, never
-			// from parent_ref (optional and written by the model). Pins and allow rules
-			// are never copied. Gate-off caller or no scope: created as before.
+			// Target gate: a child follows the caller's gate exactly, so an operator who
+			// turned it off for this engagement does not get a gated child, and a gated
+			// caller keeps the child gated. A gated child also keeps the block rules of
+			// the calling task. Read from the caller's scope, never from parent_ref
+			// (optional and written by the model); pins and allow rules are never
+			// copied. A spawn with no scope keeps the default, which is on.
 			var gate *bool
 			var blockRules []db.TaskInterceptRuleInput
-			if scope, ok := intercept.TargetScopeFromContext(ctx); ok && scope.Enabled != nil && scope.Enabled() {
-				on := true
-				gate = &on
-				if callerID, err := strconv.ParseInt(scope.TaskID, 10, 64); err == nil && callerID > 0 {
+			scope, hasScope := intercept.TargetScopeFromContext(ctx)
+			if hasScope && scope.Enabled != nil {
+				enabled := scope.Enabled()
+				gate = &enabled
+				if callerID, err := strconv.ParseInt(scope.TaskID, 10, 64); err == nil && enabled && callerID > 0 {
 					block, _, err := s.m.Assets().TaskInterceptRulesSplit(callerID)
 					if err != nil {
 						return actool.Errorf("read the block rules of the calling task: " + err.Error()), nil
@@ -354,6 +357,14 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 					for _, r := range block {
 						blockRules = append(blockRules, db.TaskInterceptRuleInput{Enabled: r.Enabled, Action: r.Action, Kind: r.Kind, Pattern: r.Pattern, Note: r.Note})
 					}
+				}
+			} else if convID := intercept.ConvIDFromContext(ctx); convID > 0 {
+				// No task scope (e.g. a conversation turn): inherit the
+				// conversation's gate so a child does not silently flip to the
+				// default when the caller turned it off.
+				if c, err := s.m.pg.GetConversation(convID); err == nil && c != nil {
+					enabled := c.TargetGate
+					gate = &enabled
 				}
 			}
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{

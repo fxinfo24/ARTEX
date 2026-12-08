@@ -28,7 +28,7 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		Name          *string `json:"name"`
 		Pinned        *bool   `json:"pinned"`
 		PlanQuietMode *bool   `json:"plan_quiet_mode"`
-		TargetGate    *bool   `json:"target_gate"`
+		TargetGate    *bool   `json:"target_gate"` // on by default; false turns it off
 	}
 	if err := decode(w, r, &request); err != nil {
 		var tooLarge *http.MaxBytesError

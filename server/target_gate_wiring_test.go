@@ -210,7 +210,8 @@ func TestTargetGateEndpointsFollowConfig(t *testing.T) {
 // request stays open and nothing is pinned.
 func TestInterceptDecideRefusesEmptyPinOverHTTP(t *testing.T) {
 	g := newGateServer(t)
-	task := g.newTask(t, db.TaskCreateOptions{})
+	off := false
+	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &off})
 	scope := taskRef(t, task)
 	id := openTargetRow(t, g.m.pg, scope, "no-address.example.com")
 	code, body := g.do(t, "POST", fmt.Sprintf("/api/intercept/pending/%d/decide", id), `{"decision":"allowed"}`)
@@ -233,7 +234,8 @@ func TestInterceptDecideRefusesEmptyPinOverHTTP(t *testing.T) {
 // is the task's, read on every call.
 func TestTaskGuardsRunTargetGate(t *testing.T) {
 	g := newGateServer(t)
-	task := g.newTask(t, db.TaskCreateOptions{})
+	off := false
+	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &off})
 	scope := taskRef(t, task)
 	pg := g.m.pg
 	const fetch = `{"url":"http://203.0.113.7:8080/admin"}`
@@ -255,7 +257,7 @@ func TestTaskGuardsRunTargetGate(t *testing.T) {
 		return block, msg
 	}
 
-	// Gate off, the default: both guards pass the call and write nothing.
+	// Gate off (explicit): both guards pass the call and write nothing.
 	for name, hooks := range map[string]interface {
 		PreToolUse(context.Context, string, []byte) (bool, string, []byte)
 	}{"worker": task.Guard.Hooks(), "planner": task.TargetGuard.Hooks()} {

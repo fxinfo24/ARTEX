@@ -197,7 +197,9 @@ type TaskCreateOptions struct {
 	// chain instead of the single active head. nil = off (default), preserving
 	// the ordered-failover semantics.
 	LLMRotate *bool
-	// TargetGate opts the task into the approval gate for asset targets; nil = off.
+	// TargetGate is the approval gate for asset targets. It is on by default:
+	// nil means on, and only an explicit false turns it off. Tasks created before
+	// the default changed keep the value stored on their row.
 	TargetGate *bool
 }
 
@@ -286,7 +288,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		rotate = *opts.LLMRotate
 	}
 	t.LLMRotate = rotate
-	t.TargetGate = opts.TargetGate != nil && *opts.TargetGate
+	t.TargetGate = opts.TargetGate == nil || *opts.TargetGate
 	if err := tx.QueryRow(`
 INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, budget_tokens, budget_turns, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, created_by)
 VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)

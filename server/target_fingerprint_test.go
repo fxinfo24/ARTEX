@@ -153,7 +153,8 @@ func TestTargetFingerprintFactAndWarningsTableDriven(t *testing.T) {
 				targetURL = strings.Replace(targetURL, "http://", "http://alice:secret@", 1)
 			}
 
-			task, err := m.CreateTaskWithOptions("fp-"+tc.name, tc.goal+targetURL, db.TaskCreateOptions{})
+			off := false
+			task, err := m.CreateTaskWithOptions("fp-"+tc.name, tc.goal+targetURL, db.TaskCreateOptions{TargetGate: &off})
 			if err != nil {
 				t.Fatal(err)
 			}

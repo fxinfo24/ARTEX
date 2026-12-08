@@ -104,8 +104,11 @@ func TestRunIntentPollLoopEmitsAskOperatorActivityAndPausesWithHandoffCause(t *t
 	}
 	t.Cleanup(func() { _ = m.pg.DeleteProfile(pid) })
 
+	// The gate is on by default and there is no operator here to approve the sweep
+	// target, so this fixture turns it off explicitly.
+	gateOff := false
 	task, err := m.CreateTaskWithOptions("poll escalation", "Audit "+target.URL, db.TaskCreateOptions{
-		LLMProfileIDs: []int64{pid},
+		LLMProfileIDs: []int64{pid}, TargetGate: &gateOff,
 	})
 	if err != nil {
 		t.Fatal(err)

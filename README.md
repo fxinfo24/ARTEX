@@ -298,8 +298,11 @@ worker remains confined to the intent it claimed.
   construction (`["git","push"]` covers `git push --force`, but `git -C /repo push` matches
   nothing). Each approval records who decided: `human`, `rule`, `model` or `system`.
 - **Scope and target gate**: scope rows define the coverage denominator; assets outside the
-  declared scope are not explored. The target gate (off by default, API-only) can refuse
-  destinations that were not approved.
+  declared scope are not explored. The target gate is **on by default for new tasks**: a
+  destination that no pin or approved scope covers stops the call and becomes one approval
+  request instead of running. Pass `"target_gate": false` at creation, or PATCH the task, to
+  turn it off. Tasks created before this default changed keep the value stored on their row,
+  and `"target_gate": true` turns it on for them too.
 - **Budgets**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` cap a whole task (planner and
   workers); `ARTEX_INTENT_BUDGET_TOKENS` / `ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Near the
   limit the task enters a forced wrap-up; a worker is not started when the remaining budget cannot
@@ -422,7 +425,8 @@ reachable from the container.
 Set the `ARTEX_PG_*` variables below. The example uses Docker Desktop's
 `host.docker.internal` to reach PostgreSQL on the host. On native Linux Docker Engine, add
 `--add-host=host.docker.internal:host-gateway` to `docker run` for a host database, or use
-the reachable hostname of your database server.
+the reachable hostname of your database server. (For a narrower host reach, prefer
+forwarding only the one port you need instead of mapping the whole host name.)
 
 ```bash
 docker pull ghcr.io/baarai/artex:latest
@@ -454,6 +458,20 @@ The image includes a scanner toolchain (`nmap`, `nuclei`, `httpx`, `katana`, `ff
 `sqlmap`, `ripgrep`, `curl`, `npm`, …) and built-in `/app/skills`. The GHCR Compose file below
 persists `./keys` and `./data`; it does not mount a host `skills/` directory, so the image's
 built-in skills are used.
+
+#### Reaching a model running on the host
+
+By default the Compose file no longer maps `host.docker.internal` into the container, so a
+container cannot reach the host unless you opt in. To let ARTEX talk to a local Ollama or
+llama.cpp server on the host, compose with the opt-in override, which forwards **only** that
+one port through a loopback socat forwarder:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.host-model.yml up -d --build
+```
+
+The override defaults to port `11434`; set `ARTEX_HOST_MODEL_PORT` to forward a different
+port. Inside the container the model is reachable as `http://llm-host:11434`.
 
 #### Docker Desktop on macOS
 

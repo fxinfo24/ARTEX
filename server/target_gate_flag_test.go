@@ -119,10 +119,11 @@ func openTargetRow(t *testing.T, pg *db.DB, scope db.TargetScopeRef, host string
 // scope that was handed out before it.
 func TestTargetGateLiveSwitch(t *testing.T) {
 	g := newGateServer(t)
-	task := g.newTask(t, db.TaskCreateOptions{})
+	off := false
+	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &off})
 	scope := task.targetScope(intercept.DefaultTargetWaitBound)
 	if scope.Enabled == nil || scope.Enabled() {
-		t.Fatal("a new task must have the gate off")
+		t.Fatal("a task created with target_gate:false must have the gate off")
 	}
 	if scope.Interceptor != g.m.interceptor {
 		t.Fatal("the task scope does not carry the manager's interceptor")
@@ -166,7 +167,8 @@ func TestCreateTaskAcceptsTargetGate(t *testing.T) {
 	}{
 		{`,"target_gate":true`, true},
 		{`,"target_gate":false`, false},
-		{``, false},
+		// Omitted means on: a new task is gated unless the operator turns it off.
+		{``, true},
 	} {
 		code, body := g.do(t, "POST", "/api/tasks", `{"description":"gate create","goal":"`+gateTestGoal+`"`+tc.field+`}`)
 		id, _ := body["id"].(string)
@@ -240,7 +242,8 @@ func TestSpawnedTaskInheritsGateFromCaller(t *testing.T) {
 		{Enabled: true, Action: "allow", Kind: "exact_domain", Pattern: "allowed.example.com"},
 	}
 	gated := g.newTask(t, db.TaskCreateOptions{TargetGate: &on, InterceptRules: parentRules})
-	open := g.newTask(t, db.TaskCreateOptions{InterceptRules: parentRules})
+	off := false
+	open := g.newTask(t, db.TaskCreateOptions{TargetGate: &off, InterceptRules: parentRules})
 	if !gated.targetScope(0).Enabled() || open.targetScope(0).Enabled() {
 		t.Fatal("control: one parent gated, the other not")
 	}
@@ -275,7 +278,7 @@ func TestSpawnedTaskInheritsGateFromCaller(t *testing.T) {
 		{"gated conversation", scoped(gatedChat), "", true, nil},
 		{"gate-off task", scoped(open.targetScope(0)), "", false, nil},
 		{"gate-off task, parent_ref names a gated task", scoped(open.targetScope(0)), gated.ID, false, nil},
-		{"no scope, parent_ref names a gated task", context.Background(), gated.ID, false, nil},
+		{"no scope, parent_ref names a gated task", context.Background(), gated.ID, true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := map[string]any{"description": "spawned child", "goal": gateTestGoal}
@@ -381,8 +384,8 @@ func TestTriggeredConversationInheritsGate(t *testing.T) {
 	g.s.cfgMu.Lock()
 	g.s.chatAgent = agent.NewChatAgent(newScopeProbeProvider(), "test-model", g.m.dir, nil, 10000)
 	g.s.cfgMu.Unlock()
-	on := true
-	gated, open := g.newTask(t, db.TaskCreateOptions{TargetGate: &on}), g.newTask(t, db.TaskCreateOptions{})
+	on, off := true, false
+	gated, open := g.newTask(t, db.TaskCreateOptions{TargetGate: &on}), g.newTask(t, db.TaskCreateOptions{TargetGate: &off})
 	if p, ok, err := g.m.pg.ResolveTargetRequest(openTargetRow(t, g.m.pg, taskRef(t, gated), "app.example.com", "203.0.113.7"), true, "ARTEX", "192.0.2.1"); err != nil || !ok || p == nil {
 		t.Fatalf("pin the gated task: %+v ok=%v err=%v", p, ok, err)
 	}

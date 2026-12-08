@@ -34,9 +34,9 @@ Overall: the analysis found no Critical issue and four High ones. The High items
 | F-04 | Backups miss live volumes and keys | Completed | `scripts/backup.sh` | `bash -n`, `shellcheck`, dry run | Backs up named volumes from inside the container and `keys/` |
 | F-30 | No console error boundary | Completed | `web/src/app/error.tsx`, `web/src/app/global-error.tsx` | `tsc`, `next build` (static export) | Route + root boundaries |
 | F-13 | Key-like MCP URL echoed into logs | Completed | `mcphttp/client.go`, `mcphttp/client_test.go` | `go test ./mcphttp` | Rejected URL is no longer reproduced in the error |
-| F-01 | Agent reaches host services via `host.docker.internal` | Remaining — operator decision | `docker-compose.yml` | — | Removing the alias can break a local-model workflow; see Remaining work |
+| F-01 | Agent reaches host services via `host.docker.internal` | Done (this pass) | `docker-compose.yml`, `docker-compose.host-model.yml`, `README.md` | compose config validation | Default host-gateway alias removed; opt-in single-port `llm-host` forwarder added |
 | F-02 | No isolation between engagements | Remaining — architectural | `server/execpriv_unix.go`, `data/` | — | Needs per-task uid/sandbox; cannot be done safely as a drive-by patch |
-| F-03 | Execution control is allow-by-default | Remaining — operator decision | `db/tasks.go`, `guard/`, `intercept/` | — | Default-on target gate would stall the two running scans; needs a product decision |
+| F-03 | Execution control is allow-by-default | Done (this pass) | `db/tasks.go`, `db/schema.sql`, `server/orchestration.go`, server/db tests | `go test ./db` pass; server suite rerun in progress | New tasks default gate-on; explicit false/legacy rows preserved; spawn inherits caller gate |
 | F-06, F-08, F-09 | Token exposure, extension token, `tasks:create` scope | Remaining | `server/auth.go`, `server/apitokens.go`, `extension/` | — | Auth redesign; out of scope for a single pass |
 | F-10 | No retention for sensitive data | Remaining | `llm_records`, `data/transcripts`, `server_logs` | — | Needs retention policy + operator choice of window |
 | F-11 | LLM supply failing | Partially completed | `llmpool/`, profiles | live logs | Non-chat profile excluded; 400-on-model now fails over; second-key gap remains |
@@ -112,9 +112,9 @@ Overall: the analysis found no Critical issue and four High ones. The High items
 
 | ID | What remains | Why | Recommended next step | Risk | Priority |
 | --- | --- | --- | --- | --- | --- |
-| F-01 | Remove `host.docker.internal`, or allow only the local-model port | Needs to know whether a local model is used from the host | Decide, then restrict the alias to `host.docker.internal:<port>` | Agent can attack other local databases | High |
+| F-01 | *(done this pass)* Removed unconditional host gateway alias; opt-in `docker-compose.host-model.yml` forwards one host port as `llm-host` | Operators using a host model must opt in to the override | Verify host-model workflow with the override when needed | — | Resolved (default narrowed) |
 | F-02 | Per-task uid/sandbox, 0700 dirs | Architectural; all tasks share uid 10001 and one home | Design a per-task executor uid or sandbox | Cross-client data exposure | High |
-| F-03 | Default target gate on, judge fail-to-ask | Turning it on now stalls the two running scans until an operator approves every command | Product decision, then enable for new tasks | Unreviewed commands run against any host | High |
+| F-03 | *(done this pass)* New tasks default gate-on (`nil`/omitted => on; explicit `false` disables). Existing rows preserved. | Running scans keep their stored gate value; new scans need operator approvals unless created with `target_gate:false` | Monitor operator UX for approval volume | — | Resolved for new tasks |
 | F-06 | HttpOnly cookie sessions, drop `?token=`, server-side logout | Auth redesign, touches console, SSE, extension | Design session model | Token theft via URL/history | Medium |
 | F-08/F-09 | Ingest-only scope; constrained `tasks:create` | Machine API redesign | Add scope + field allowlist + expiry | Leaked token launches scans | Medium |
 | F-10 | Retention windows for `llm_records`, transcripts, logs | Needs an operator-chosen window | Add a scheduled prune with configurable age | Disk growth, client data retention | Medium |

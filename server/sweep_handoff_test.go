@@ -93,8 +93,11 @@ func TestRunIntentSweepLoopEmitsGateConstantFactAndOperatorHandoff(t *testing.T)
 	}
 	t.Cleanup(func() { _ = m.pg.DeleteProfile(pid) })
 
+	// The gate is on by default; this test drives the tool path directly and has no
+	// operator to answer an approval request, so it turns the gate off explicitly.
+	gateOff := false
 	task, err := m.CreateTaskWithOptions("sweep handoff", "Audit "+target.URL, db.TaskCreateOptions{
-		LLMProfileIDs: []int64{pid},
+		LLMProfileIDs: []int64{pid}, TargetGate: &gateOff,
 	})
 	if err != nil {
 		t.Fatal(err)
