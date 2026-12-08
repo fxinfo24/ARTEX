@@ -259,3 +259,22 @@ func TestParseSSECapsPayload(t *testing.T) {
 		t.Fatal("oversize SSE payload must fail")
 	}
 }
+
+// A rejected MCP url has been a bare credential in the field before, and this
+// error is printed by startup discovery and kept in server_logs. It must describe
+// the fault without reproducing the value.
+func TestParseMCPURLDoesNotEchoTheValue(t *testing.T) {
+	const secret = "1d9ac5097b0db342be292bfecdbc2fd2"
+	for _, raw := range []string{secret, "ftp://" + secret, "https://", "http://%zz" + secret} {
+		u, err := parseMCPURL(raw)
+		if err == nil {
+			t.Fatalf("parseMCPURL(%q) accepted as %v", raw, u)
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("error echoes the value: %q", err.Error())
+		}
+		if !strings.Contains(err.Error(), "mcp url") {
+			t.Fatalf("error does not name the field: %q", err.Error())
+		}
+	}
+}
