@@ -45,7 +45,7 @@ func TestReportFindingZeroHintIDIsNotAnError(t *testing.T) {
 	rec := &capturingRecorder{}
 	ts.SetFindingRecorder(rec)
 
-	body := `{"vulnclass":"SQLI","severity":"high","summary":"zero hint","evidence":"UNION returns rows","evidence_hint_id":0,` +
+	body := `{"vulnclass":"SQLI","name":"SQLi on the search endpoint","severity":"high","summary":"zero hint","evidence":"UNION returns rows","evidence_hint_id":0,` +
 		`"traffic_refs":[{"traffic_id":"t-zero-hint","role":"proof"}]}`
 	res, err := ts.addFinding().Call(t.Context(), json.RawMessage(body), nil)
 	if err != nil {
@@ -92,7 +92,7 @@ func TestReportFindingNonHintNodeDegradesToExplicitRefs(t *testing.T) {
 	ts.SetFindingRecorder(rec)
 
 	body, _ := json.Marshal(map[string]any{
-		"vulnclass": "SQLI", "severity": "high", "summary": "fact id as hint", "evidence": "rows",
+		"vulnclass": "SQLI", "name": "SQLi on the search endpoint", "severity": "high", "summary": "fact id as hint", "evidence": "rows",
 		"evidence_hint_id": fact,
 		"traffic_refs":     []map[string]any{{"traffic_id": "t-fact-hint", "role": "proof"}},
 	})
@@ -131,11 +131,11 @@ func TestReportFindingAbsentOrZeroHintIDWithoutTrafficRefs(t *testing.T) {
 		name string
 		body string
 	}{
-		{"omitted", `{"vulnclass":"SQLI","severity":"high","summary":"omitted hint","evidence":"UNION rows"}`},
-		{"zero", `{"vulnclass":"SQLI","severity":"high","summary":"zero hint","evidence":"UNION rows","evidence_hint_id":0}`},
-		{"null", `{"vulnclass":"SQLI","severity":"high","summary":"null hint","evidence":"UNION rows","evidence_hint_id":null}`},
-		{"empty_string", `{"vulnclass":"SQLI","severity":"high","summary":"empty hint","evidence":"UNION rows","evidence_hint_id":""}`},
-		{"negative", `{"vulnclass":"SQLI","severity":"high","summary":"negative hint","evidence":"UNION rows","evidence_hint_id":-5}`},
+		{"omitted", `{"vulnclass":"SQLI","name":"SQLi on the search endpoint","severity":"high","summary":"omitted hint","evidence":"UNION rows"}`},
+		{"zero", `{"vulnclass":"SQLI","name":"SQLi on the search endpoint","severity":"high","summary":"zero hint","evidence":"UNION rows","evidence_hint_id":0}`},
+		{"null", `{"vulnclass":"SQLI","name":"SQLi on the search endpoint","severity":"high","summary":"null hint","evidence":"UNION rows","evidence_hint_id":null}`},
+		{"empty_string", `{"vulnclass":"SQLI","name":"SQLi on the search endpoint","severity":"high","summary":"empty hint","evidence":"UNION rows","evidence_hint_id":""}`},
+		{"negative", `{"vulnclass":"SQLI","name":"SQLi on the search endpoint","severity":"high","summary":"negative hint","evidence":"UNION rows","evidence_hint_id":-5}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -197,6 +197,7 @@ func TestReportFindingStaleOrNonHintIDWithoutTrafficRefsDegradesCleanly(t *testi
 
 			body, _ := json.Marshal(map[string]any{
 				"vulnclass":        "XSS",
+				"name":             "Reflected XSS in the search parameter",
 				"severity":         "medium",
 				"summary":          "stale hint finding",
 				"evidence":         "reflected payload",

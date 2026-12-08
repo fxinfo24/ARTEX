@@ -1742,7 +1742,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"force_register":       map[string]any{"type": "boolean", "description": "optional: register even though the advisory duplicate check would suppress this finding. Use it only after a suppression when the new evidence is in fact a distinct defect (different endpoint, parameter or root cause); the suppression answer says so and names the finding it matched."},
-	}, "vulnclass", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+	}, "vulnclass", "name", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
 			VulnClass, Name, Severity, Summary, Evidence string
 			Counterevidence                              string            `json:"counterevidence"`
@@ -1755,6 +1755,13 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		if err := json.Unmarshal(in, &a); err != nil {
 			return actool.Errorf(err.Error()), nil
+		}
+		// A finding with no name renders as a blank row in the list and in every report
+		// that quotes it, and nothing downstream can recover a title that was never
+		// sent. Reject the call so the model supplies one now, while the evidence is
+		// still in front of it.
+		if strings.TrimSpace(a.Name) == "" {
+			return actool.Errorf("name is required: give the finding a short specific title naming what is vulnerable and where, e.g. \"WordPress REST API lists 3 user accounts without authentication\". Do not pass an empty name."), nil
 		}
 		if t.ts == nil {
 			return actool.Errorf("report_finding requires a task context; from a platform conversation, hand the finding to the corresponding task via add_task_hint with the existing traffic_refs in the hint, and let the task agent register it. Already-registered findings can be bound later via bind_finding_traffic."), nil

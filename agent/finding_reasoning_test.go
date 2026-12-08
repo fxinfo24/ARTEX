@@ -54,7 +54,7 @@ func TestReportFindingStoresReasoningFields(t *testing.T) {
 		{`,"counterevidence":"WAF blocked 4 of 5 encodings","confidence_rationale":"the 5th returned the other tenant's row"`, "WAF blocked 4 of 5 encodings", "the 5th returned the other tenant's row"},
 		{"", "", ""},
 	} {
-		res, err := ts.addFinding().Call(t.Context(), json.RawMessage(`{"vulnclass":"SQLI","severity":"high","summary":"reasoning fixture","evidence":"output"`+tc.extra+`}`), nil)
+		res, err := ts.addFinding().Call(t.Context(), json.RawMessage(`{"vulnclass":"SQLI","name":"SQLi on the search endpoint","severity":"high","summary":"reasoning fixture","evidence":"output"`+tc.extra+`}`), nil)
 		if err != nil || !strings.HasPrefix(res.Flatten(), "finding recorded: ") {
 			t.Fatalf("report_finding rejected: %v %s", err, res.Flatten())
 		}

@@ -45,7 +45,7 @@ func TestReportFindingForceRegisterOverridesSuppression(t *testing.T) {
 
 	ts := NewToolSet(d.Exploration(task.ExplorationID), "worker-1")
 	ts.SetTaskID(task.ID)
-	body := `{"vulnclass":"sqli","severity":"high","summary":"GET /rest/products/search?q= is concatenated into SQL; UNION SELECT dumps Users."}`
+	body := `{"vulnclass":"sqli","name":"SQL injection in the product search parameter","severity":"high","summary":"GET /rest/products/search?q= is concatenated into SQL; UNION SELECT dumps Users."}`
 
 	if res := callGuardTool(t, ts.addFinding(), body); res.IsError {
 		t.Fatalf("first report_finding failed: %s", res.Flatten())
@@ -89,7 +89,7 @@ func TestReportFindingForceRegisterOverridesSuppression(t *testing.T) {
 	}
 
 	// force_register is the way out: the same call now registers.
-	forced := `{"force_register":true,"vulnclass":"sqli","severity":"high","summary":"GET /rest/products/search?q= is concatenated into SQL; UNION SELECT dumps Users."}`
+	forced := `{"force_register":true,"vulnclass":"sqli","name":"SQL injection in the product search parameter","severity":"high","summary":"GET /rest/products/search?q= is concatenated into SQL; UNION SELECT dumps Users."}`
 	if res := callGuardTool(t, ts.addFinding(), forced); res.IsError {
 		t.Fatalf("forced report_finding failed: %s", res.Flatten())
 	} else if strings.Contains(res.Flatten(), "duplicate_not_registered") {
