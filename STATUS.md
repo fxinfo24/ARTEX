@@ -161,6 +161,42 @@ route bundle rather than the static route table; `tsc` and the production build 
 accepted them. They were **not** exercised by triggering a runtime error in a browser,
 so their rendered output is unverified beyond compilation.
 
+## Deployment record — 2026-12-08 15:20 UTC
+
+The pass was built and deployed to the local stack on request:
+
+```
+docker compose build artex        # Image artex:local Built
+docker compose up -d artex        # artex-artex-1 Recreated, then Started
+```
+
+Startup health, from `docker logs artex-artex-1`:
+
+- `[isolation] self-test passed: agent processes and file tools run as the executor and cannot reach the server's secrets`
+- `[manager] reloaded 6 task(s) from PG`
+- `[startup] restored 1 unfinished task(s): 1 resumed` — task 28 resumed its loop
+- `INFO ARTEX backend listening version=dev addr=:8787 data=/app/data workers=5`
+- `GET /api/health` → 200; `GET /api/tasks` without a bearer token → 401
+- No `panic`/`fatal` lines and `RestartCount=0` after several minutes.
+
+F-13 is visibly live in that log:
+
+```
+[mcp] startup auto-discovery of ScopeSentry failed: mcp url is missing a scheme:
+      it must start with http:// or https:// (32 characters given)
+```
+
+The stored value is a 32-character bare credential, exactly the case the analysis
+described; the previous binary printed it verbatim.
+
+Task 28 is still blocked, unchanged by the restart: OpenRouter returns
+`429 free-models-per-day-high-balance` (daily reset `2026-12-09T00:00:00Z`), and
+compaction parked itself until then. That is an upstream quota limit, not a defect.
+
+Note: `stop_grace_period: 40s` is applied by the compose CLI when it stops a
+container (`HostConfig.StopTimeout` is not set on this container), so the
+graceful-stop behaviour is only observable on the next stop.
+
 ## Risks and recommendations
 
 - **Upload confinement (F-05)** removes the directory-symlink path but not a TOCTOU race between the second resolve and the `open`. Closing that fully needs `openat2(RESOLVE_BENEATH)`; the current fix makes the attack require winning a race rather than planting a link.
