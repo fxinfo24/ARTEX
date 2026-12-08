@@ -1739,12 +1739,16 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		"evidence_hint_id": idp("optional: the hint node ID in this task corresponding to this finding; automatically carries its structured traffic_refs; cannot reference an inherited hint or another finding's hint"),
 		"traffic_refs": map[string]any{"type": "array", "description": "optional; for HTTP/HTTPS findings, first search and verify entry by entry that the requests/responses actually support the finding's conclusion, then fill in real IDs in reproduction order. For TCP and other non-HTTP findings, or when nothing was captured or no exact record is found, omit or pass [] — it does not block reporting; explain why in evidence and provide other verifiable evidence. Don't guess IDs, infer association by domain/time, or re-probe just to pad the packet count. Roles: baseline = normal control / proof = vulnerability proof / verification = supplementary verification / supporting = auxiliary evidence.",
 			"items": obj(map[string]any{"traffic_id": str("a real traffic ID returned by traffic_search"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("how this traffic supports the finding's conclusion")}, "traffic_id")},
+		"observed_version":     str("for vulnclass \"outdated component\": the version actually on the target, e.g. \"8.5.13\""),
+		"fixed_version":        str("for vulnclass \"outdated component\": the release that fixes the cited issues, e.g. \"8.6.0\". Must be newer than observed_version — a component already carrying the fixes is not outdated"),
 		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"force_register":       map[string]any{"type": "boolean", "description": "optional: register even though the advisory duplicate check would suppress this finding. Use it only after a suppression when the new evidence is in fact a distinct defect (different endpoint, parameter or root cause); the suppression answer says so and names the finding it matched."},
 	}, "vulnclass", "name", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
 			VulnClass, Name, Severity, Summary, Evidence string
+			ObservedVersion                              string            `json:"observed_version"`
+			FixedVersion                                 string            `json:"fixed_version"`
 			Counterevidence                              string            `json:"counterevidence"`
 			ConfidenceRationale                          string            `json:"confidence_rationale"`
 			ForceRegister                                bool              `json:"force_register"`
@@ -1762,6 +1766,12 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		// still in front of it.
 		if strings.TrimSpace(a.Name) == "" {
 			return actool.Errorf("name is required: give the finding a short specific title naming what is vulnerable and where, e.g. \"WordPress REST API lists 3 user accounts without authentication\". Do not pass an empty name."), nil
+		}
+		// Version-based findings must show the component is actually behind: the
+		// worker reported PHP 8.5.13 as vulnerable to CVEs fixed in 8.5.13, and
+		// WordPress 7.1.5 as outdated because of the fixes 7.1.5 ships.
+		if err := validateVersionClaim(a.VulnClass, a.ObservedVersion, a.FixedVersion); err != nil {
+			return actool.Errorf(err.Error()), nil
 		}
 		if t.ts == nil {
 			return actool.Errorf("report_finding requires a task context; from a platform conversation, hand the finding to the corresponding task via add_task_hint with the existing traffic_refs in the hint, and let the task agent register it. Already-registered findings can be bound later via bind_finding_traffic."), nil
