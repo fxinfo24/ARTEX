@@ -34,6 +34,7 @@ import (
 	"github.com/fxinfo24/ARTEX/agent"
 	"github.com/fxinfo24/ARTEX/db"
 	"github.com/fxinfo24/ARTEX/intercept"
+	"github.com/fxinfo24/ARTEX/mcphttp"
 	"github.com/fxinfo24/ARTEX/notify"
 )
 
@@ -1073,6 +1074,26 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 	if err := unmaskMCPEnv(pg, &m); err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	// Validate the endpoint up front so a misconfigured server is rejected at save
+	// time with an actionable error instead of surfacing later as a noisy startup
+	// auto-discovery failure (or a confusing dial error during asset sync).
+	switch m.Transport {
+	case "http", "sse":
+		if strings.TrimSpace(m.URL) == "" {
+			if m.Enabled {
+				writeErr(w, 400, "url is required for an enabled http/sse MCP server")
+				return
+			}
+		} else if _, err := mcphttp.ParseMCPURL(m.URL); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	case "stdio":
+		if m.Enabled && strings.TrimSpace(m.Command) == "" {
+			writeErr(w, 400, "command is required for an enabled stdio MCP server")
+			return
+		}
 	}
 	id, err := pg.SaveMCP(&m)
 	if err != nil {

@@ -266,9 +266,9 @@ func TestParseSSECapsPayload(t *testing.T) {
 func TestParseMCPURLDoesNotEchoTheValue(t *testing.T) {
 	const secret = "1d9ac5097b0db342be292bfecdbc2fd2"
 	for _, raw := range []string{secret, "ftp://" + secret, "https://", "http://%zz" + secret} {
-		u, err := parseMCPURL(raw)
+		u, err := ParseMCPURL(raw)
 		if err == nil {
-			t.Fatalf("parseMCPURL(%q) accepted as %v", raw, u)
+			t.Fatalf("ParseMCPURL(%q) accepted as %v", raw, u)
 		}
 		if strings.Contains(err.Error(), secret) {
 			t.Fatalf("error echoes the value: %q", err.Error())
