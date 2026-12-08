@@ -301,9 +301,14 @@ type Traffic struct {
 // Open initializes the traffic tree, blob store and SQLite index under dir.
 func Open(dir, addr string) (*Traffic, error) {
 	for _, d := range []string{dir, filepath.Join(dir, "_index"), filepath.Join(dir, "_ca")} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+		mode := os.FileMode(0o755)
+		if d != dir {
+			mode = 0o700
+		}
+		if err := os.MkdirAll(d, mode); err != nil {
 			return nil, err
 		}
+		_ = os.Chmod(d, mode)
 	}
 	blobsRoot := filepath.Join(dir, "_blobs")
 	if err := os.MkdirAll(blobsRoot, 0o700); err != nil {
