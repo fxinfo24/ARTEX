@@ -63,6 +63,7 @@ Overall: the analysis found no Critical issue and four High ones. The High items
 
 - **Problem.** `getReport` discarded errors from the findings, asset-count and coverage lookups. A database fault rendered a report claiming zero findings.
 - **Change.** All three now abort with `500 report unavailable: … retry`, matching the quality lookup that already did this. The response is generated on demand, so failing is safe and retryable.
+- **Validation.** `server/report_error_test.go` renders a healthy report (200), closes the manager's pool, and asserts the next attempt is 500 with the retry message; the log line `[report] task=… findings: sql: database is closed` shows the intended branch fired.
 
 ### F-18 — password change origin check (Completed)
 
