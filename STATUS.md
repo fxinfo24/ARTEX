@@ -1,6 +1,6 @@
 # ARTEX — Implementation Status
 
-**Last updated:** 2026-12-08 (UTC)
+**Last updated:** 2026-12-09 (UTC)
 **Plan of record:** `ARTEX Codebase Analysis.md` (Dec 8, 2026) — treated as the authoritative task list, with every claim re-checked against the code before changing anything.
 **Branch:** `pr-clean-path` · base commit at start of this pass: `ca7b6f9`
 
@@ -9,7 +9,7 @@
 | Question | Answer |
 | --- | --- |
 | Builds? | Yes — `go build ./...` clean |
-| Tests? | `./agent`, `./llmpool`, `./db` pass; `./server` has 6 **pre-existing** failures in `isolation_root_linux_test.go` (see Validation log) |
+| Tests? | `./agent`, `./llmpool`, `./db` pass; `./server` has 6 **pre-existing** failures in `isolation_root_linux_test.go` (see Validation log). 2026-12-09: `go test ./mcphttp` pass; full `go test ./server` (live Postgres, artex-postgres-1) pass except those same 6 pre-existing isolation-root failures. |
 | Starts? | Yes — container `artex-artex-1` running, image rebuilt this pass |
 | vets? | `go vet` clean on changed packages |
 
@@ -19,7 +19,7 @@ Overall: the analysis found no Critical issue and four High ones. The High items
 
 - `ARTEX Codebase Analysis.md` is the task list. Its findings were verified against the code; where the analysis was already stale or differs, the difference is recorded in the task tracker below (e.g. **F-15 is partially fixed already** — the quality lookup fails loudly, the other three lookups do not).
 - No breaking API changes were made. No public response shapes were altered except where a failure path previously returned a misleading 200/Markdown.
-- Nothing was pushed. Commits are local.
+- Pushed (2026-12-09): `pr-clean-path` (b84da061) and `main` (73058865). See Detailed implementation log, MCP URL validation pass.
 
 ## Task tracker
 
@@ -34,6 +34,7 @@ Overall: the analysis found no Critical issue and four High ones. The High items
 | F-04 | Backups miss live volumes and keys | Completed | `scripts/backup.sh` | `bash -n`, `shellcheck`, dry run | Backs up named volumes from inside the container and `keys/` |
 | F-30 | No console error boundary | Completed | `web/src/app/error.tsx`, `web/src/app/global-error.tsx` | `tsc`, `next build` (static export) | Route + root boundaries |
 | F-13 | Key-like MCP URL echoed into logs | Completed | `mcphttp/client.go`, `mcphttp/client_test.go` | `go test ./mcphttp` | Rejected URL is no longer reproduced in the error |
+| F-13b | MCP URL validation not reusable / not enforced at save time | Completed | `mcphttp/client.go`, `mcphttp/client_sse_test.go`, `mcphttp/client_test.go`, `server/server_mgmt.go` | `go build ./...`; `go test ./mcphttp` (7.1s); `go test ./server` (pass except 6 pre-existing isolation-root failures) | `parseMCPURL` exported as `ParseMCPURL`; `pgSaveMCP` now validates http/sse URLs (and rejects bare credentials pasted where a URL belonged) at save time with an actionable error. Full server suite run against live Postgres (artex-postgres-1) on 2026-12-09.
 | F-01 | Agent reaches host services via `host.docker.internal` | Done (this pass) | `docker-compose.yml`, `docker-compose.host-model.yml`, `README.md` | compose config validation | Default host-gateway alias removed; opt-in single-port `llm-host` forwarder added |
 | F-02 | No isolation between engagements | Remaining — architectural (partial hardening this pass) | `server/execpriv_unix.go`, `data/`, `traffic/traffic.go` | `go build` | Traffic `_index`/`_ca` dirs tightened to 0700 root; full per-task uid/sandbox still required |
 | F-03 | Execution control is allow-by-default | Done (this pass) | `db/tasks.go`, `db/schema.sql`, `server/orchestration.go`, server/db tests | `go test ./db` pass; server suite rerun in progress | New tasks default gate-on; explicit false/legacy rows preserved; spawn inherits caller gate |
@@ -107,6 +108,19 @@ Overall: the analysis found no Critical issue and four High ones. The High items
 - **Problem.** An invalid MCP URL was reproduced verbatim in the error, which the startup discovery logs and `server_logs` retains. The live value was a 32-character credential-like string.
 - **Change.** `mcphttp/client.go` reports the shape of the failure (missing scheme, no host, length) without the value.
 - **Note.** Rotation of the stored ScopeSentry value is an operator action and remains outstanding.
+
+### F-13b — MCP URL validation exported and enforced at save time (Completed, 2026-12-09)
+
+- **Problem.** `parseMCPURL` was unexported, so the save path in `server/server_mgmt.go` (`pgSaveMCP`) could not reuse it; a misconfigured MCP server (including a bare credential pasted where a URL belonged) was only rejected later during startup auto-discovery or asset sync, producing noisy logs and confusing dial errors.
+- **Change.**
+  - Exported `parseMCPURL` → `ParseMCPURL` in `mcphttp/client.go`; internal callers `New`/`NewSSE` updated.
+  - `pgSaveMCP` now validates http/sse MCP URLs up front (rejecting empty URLs for enabled servers and malformed URLs) and stdio servers missing a command, returning an actionable 400 instead of saving a broken row.
+  - Existing tests updated to the exported name; `TestParseMCPURLDoesNotEchoTheValue` locks in the no-echo behaviour.
+- **Validation.**
+  - `go build ./...` clean (both `pr-clean-path` and `main`).
+  - `go test ./mcphttp` pass (7.1s).
+  - `go test ./server` run against live Postgres (`artex-postgres-1`, network `artex_default`): all tests pass except the 6 pre-existing `isolation_root_linux_test.go` failures (running as root in container; reproduced at base commit, unrelated to this change). No server test directly exercises `pgSaveMCP`/`ParseMCPURL`, so the runtime path is covered by build + mcphttp tests only.
+- **Commits.** `pr-clean-path` b84da061; `main` 73058865 (cherry-pick, resolved module-path/import conflicts). Both pushed to origin.
 
 ## Remaining work
 
