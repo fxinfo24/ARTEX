@@ -385,6 +385,13 @@ func (e *Engine) Resume(t *Task) {
 		return
 	}
 	e.paused.Delete(t.ID)
+	// Resume is the moment the persisted deadline moves: admission credits the paused
+	// interval onto deadline_at, and this session's cached copy would otherwise fire
+	// early by exactly the time the task was parked. A zero value here means "not
+	// stamped" (a revived run restamps on its first real call), not "no deadline".
+	if dl := t.lifecycleSnapshot().DeadlineAt; dl > 0 {
+		e.deadline.Store(t.ID, dl)
+	}
 	t.Notify()
 }
 

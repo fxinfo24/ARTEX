@@ -13,7 +13,8 @@ import (
 )
 
 // Task-level timeout coordinator (see docs/task-timeout-and-settle-design.md §4/§8.5).
-// Absolute wall clock: one timer goroutine per task with a timeout; when it fires it drives
+// Absolute wall clock, suspended while the task is user-paused: one timer goroutine per
+// task with a timeout; when it fires it drives
 // the ordered settle sequence:
 //   ① settling → ② workers stop claiming new intents / ③ planner drops normal notifies
 //   ④ wait for running workers to drain (bounded by grace) → ⑤ one final planner round → ⑥ set the terminal state (guarded)
@@ -21,6 +22,7 @@ import (
 const (
 	settleDrainGrace     = 90 * time.Second // upper bound for running workers to finish gracefully; beyond it, hard cancel
 	deadlinePollInterval = 2 * time.Second  // poll interval while the deadline is unstamped / the LLM is not ready
+	deadlinePausedPoll   = 5 * time.Second  // re-check cadence while a user pause suspends the timeout clock
 	deadlineMaxSleep     = 30 * time.Second // longest single sleep (allows periodic terminal-state re-checks)
 )
 
@@ -186,8 +188,40 @@ func (e *Engine) startDeadlineCoordinator(ctx context.Context, t *Task) {
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.deadlineCoordinator(loopCtx, t) })
 }
 
+// deadlineStep is one pass of the deadline coordinator: settle the task, or sleep
+// for wait and look again.
+type deadlineStep struct {
+	settle bool
+	wait   time.Duration
+}
+
+// planDeadlineStep decides a single coordinator pass.
+//
+// A user pause suspends the timeout clock. Settlement is ARTEX concluding the run
+// is over; firing it on a task the operator deliberately parked turns a pause into
+// a failure, and a task parked overnight would always lose that race. The parked
+// interval is credited back onto deadline_at when the task is admitted again
+// (ApplyTaskAdmission), so the budget still counts running time only.
+func planDeadlineStep(deadlineUnix int64, now time.Time, userPaused bool) deadlineStep {
+	if userPaused {
+		return deadlineStep{wait: deadlinePausedPoll}
+	}
+	if deadlineUnix <= 0 {
+		return deadlineStep{wait: deadlinePollInterval} // not stamped yet (task hasn't really run)
+	}
+	remaining := time.Unix(deadlineUnix, 0).Sub(now)
+	if remaining <= 0 {
+		return deadlineStep{settle: true}
+	}
+	if remaining > deadlineMaxSleep {
+		remaining = deadlineMaxSleep
+	}
+	return deadlineStep{wait: remaining}
+}
+
 // deadlineCoordinator waits until the task's absolute deadline, then runs the settle
-// sequence. Absolute wall clock: it keeps counting through pauses.
+// sequence. The clock is wall-clock while the task is runnable, and stops while the
+// task is user-paused.
 func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 	for {
 		select {
@@ -198,25 +232,14 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
 			return // already finished (goals met / failed) — nothing to time out
 		}
-		dl := e.taskDeadline(t)
-		if dl <= 0 {
-			if sleepCtx(ctx, deadlinePollInterval) { // not yet stamped (task hasn't really run)
-				return
-			}
-			continue
+		step := planDeadlineStep(e.taskDeadline(t), time.Now(), t.lifecycleSnapshot().Paused)
+		if step.settle {
+			e.settleTask(ctx, t, false)
+			return
 		}
-		if remaining := time.Until(time.Unix(dl, 0)); remaining > 0 {
-			nap := remaining
-			if nap > deadlineMaxSleep {
-				nap = deadlineMaxSleep
-			}
-			if sleepCtx(ctx, nap) {
-				return
-			}
-			continue
+		if sleepCtx(ctx, step.wait) {
+			return
 		}
-		e.settleTask(ctx, t, false)
-		return
 	}
 }
 
