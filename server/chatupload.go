@@ -92,8 +92,8 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	} else if sub == "sessions" {
 		base = agent.EnsureSessionDir(s.m.dir, id)
 	}
-	dir := filepath.Join(base, "uploads")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	dir, err := ensureUploadDir(s.m.dir, base)
+	if err != nil {
 		writeErr(w, 500, "failed to create directory: "+err.Error())
 		return
 	}
@@ -140,6 +140,50 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		out = append(out, chatAttachment{Name: base, Path: "uploads/" + base, Size: hdr.Size, Abs: dest})
 	}
 	writeJSON(w, 200, map[string]any{"attachments": out})
+}
+
+// ensureUploadDir creates <base>/uploads, confined to root, and returns it, refusing
+// to follow a symlinked component on the way.
+//
+// The run directory is writable by the agent (uid 10001), so an agent can replace
+// "uploads" with a symlink to a directory it cannot normally write — skills/ for
+// example — and os.MkdirAll would happily follow it, letting the root server plant
+// a file there. resolveWithinRoot evaluates every component and rejects a link
+// whose target escapes base; the second resolve catches a swap between the check
+// and the mkdir.
+func ensureUploadDir(root, base string) (string, error) {
+	rel, err := filepath.Rel(root, base)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", errPathEscape
+	}
+	uploadsRel := filepath.Join(rel, "uploads")
+	cp, err := resolveWithinRoot(root, uploadsRel, false)
+	if err != nil {
+		return "", errPathEscape
+	}
+	if !cp.exists {
+		// MkdirAll also creates the run directory itself when the caller has not
+		// (the staging scope), and resolveWithinRoot has already checked every
+		// component of the requested path against root.
+		if err := os.MkdirAll(cp.realPath, 0o755); err != nil {
+			return "", err
+		}
+	}
+	cp, err = resolveWithinRoot(root, uploadsRel, false)
+	if err != nil {
+		return "", errPathEscape
+	}
+	if !cp.exists {
+		return "", errPathEscape
+	}
+	fi, err := os.Lstat(cp.realPath)
+	if err != nil {
+		return "", err
+	}
+	if !fi.IsDir() {
+		return "", errPathEscape
+	}
+	return cp.realPath, nil
 }
 
 // uniqueUploadPath returns dir/name, or dir/name-1, dir/name-2… when it already exists,
