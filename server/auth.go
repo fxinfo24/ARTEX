@@ -549,6 +549,13 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "Unauthorized")
 		return
 	}
+	// /api/auth/* is exempt from requireAuth, so this handler owns the check that
+	// every other cookie-authenticated write gets there: a foreign page must not be
+	// able to change the password with the operator's cookie.
+	if cookieAuthenticated(r) && !sameOrigin(r) {
+		writeErr(w, 403, "cross-origin request refused: a cookie session can change the password only from the console's own origin; send the token as Authorization: Bearer instead")
+		return
+	}
 	if wait := s.passwordChangeWait(r); wait > 0 {
 		secs := int((wait + time.Second - 1) / time.Second)
 		w.Header().Set("Retry-After", strconv.Itoa(secs))
