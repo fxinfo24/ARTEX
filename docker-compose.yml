@@ -93,6 +93,9 @@ services:
       # Mount skills/ from the project root into the container (overriding the image's built-in /app/skills);
       # skill changes require no image rebuild — the container reads the host copy.
       - ./skills:/app/skills
+    # The server allows 10s for HTTP to drain plus 15s for tasks; Docker's default
+    # 10s grace would kill it mid-write on every restart.
+    stop_grace_period: 40s
     restart: unless-stopped
 
 volumes:

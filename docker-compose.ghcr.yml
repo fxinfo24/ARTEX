@@ -32,7 +32,7 @@ services:
     restart: unless-stopped
 
   artex:
-    image: ghcr.io/baarai/artex:${ARTEX_IMAGE_TAG:-latest}
+    image: ghcr.io/fxinfo24/artex:${ARTEX_IMAGE_TAG:-latest}
     # POSTGRES_PASSWORD/ARTEX_PG_PASSWORD and the provider API keys arrive from
     # secrets.env (gitignored, mode 0600).
     env_file:
