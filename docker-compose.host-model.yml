@@ -1,0 +1,31 @@
+# Reach a model server running on the host (Ollama, LM Studio, anything
+# OpenAI-compatible) without handing the agent a route to the rest of the host.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.override.yml \
+#     -f docker-compose.host-model.yml up -d
+#
+# Only the llm-host sidecar carries the host gateway alias, and it does nothing but
+# forward one TCP port. The artex container, and therefore every agent shell, sees
+# the model at llm-host:<port> and nothing else on the host. Set the LLM profile's
+# base URL to http://llm-host:11434 (or ARTEX_HOST_MODEL_PORT).
+services:
+  artex:
+    depends_on:
+      llm-host:
+        condition: service_started
+    environment:
+      # The model-list fetch allows a private address only when listed here.
+      # When you override the port, set both variables.
+      ARTEX_LLM_PRIVATE_ENDPOINTS: ${ARTEX_LLM_PRIVATE_ENDPOINTS:-llm-host:11434}
+
+  llm-host:
+    image: alpine/socat:1.8.0.0@sha256:a6be4c0262b339c53ddad723cdd178a1a13271e1137c65e27f90a08c16de02b8
+    command:
+      - "TCP-LISTEN:${ARTEX_HOST_MODEL_PORT:-11434},fork,reuseaddr"
+      - "TCP:host.docker.internal:${ARTEX_HOST_MODEL_PORT:-11434}"
+    extra_hosts:
+      # The one place the host is reachable, and only to this forwarder.
+      - "host.docker.internal:host-gateway"
+    security_opt:
+      - "no-new-privileges:true"
+    restart: unless-stopped

@@ -33,8 +33,11 @@ services:
       args:
         ARTEX_VERSION: ${ARTEX_VERSION:-dev}
         ARTEX_REVISION: ${ARTEX_REVISION:-}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    # No host.docker.internal alias here on purpose. Agent shells run inside this
+    # container, so the alias let an injected command reach every service on the
+    # host (loopback-published databases included). A local model on the host is
+    # reached through docker-compose.host-model.yml instead, which forwards one
+    # port from a separate container.
     image: artex:local
     # POSTGRES_PASSWORD/ARTEX_PG_PASSWORD and the provider API keys arrive from
     # secrets.env (gitignored, mode 0600). env_file cannot rename a key, so that file
