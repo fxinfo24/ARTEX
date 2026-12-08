@@ -150,14 +150,24 @@ func redirectPolicy(base *url.URL) func(*http.Request, []*http.Request) error {
 	}
 }
 
-// parseMCPURL parses and validates a configured MCP endpoint URL.
-func parseMCPURL(raw string) (*url.URL, error) {
+// ParseMCPURL parses and validates a configured MCP endpoint URL.
+//
+// The rejected value is never echoed: this field has held a bare credential
+// (a 32-character token pasted where a URL belonged), and the error reaches the
+// startup log and the server_logs table. Describe the shape of the problem and
+// the length instead, which is enough to fix the entry.
+func ParseMCPURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("mcp url: %w", err)
+		return nil, fmt.Errorf("mcp url is not a valid URL (%d characters)", len(raw))
 	}
-	if originKey(u) == "" {
-		return nil, fmt.Errorf("mcp url must be an absolute http or https URL with a host: %q", raw)
+	switch {
+	case u.Scheme == "":
+		return nil, fmt.Errorf("mcp url is missing a scheme: it must start with http:// or https:// (%d characters given)", len(raw))
+	case u.Scheme != "http" && u.Scheme != "https":
+		return nil, fmt.Errorf("mcp url scheme %q is not http or https (%d characters given)", u.Scheme, len(raw))
+	case u.Host == "":
+		return nil, fmt.Errorf("mcp url has no host (%d characters given)", len(raw))
 	}
 	return u, nil
 }
@@ -178,7 +188,7 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 	if timeoutSeconds > 0 {
 		timeout = time.Duration(timeoutSeconds) * time.Second
 	}
-	base, err := parseMCPURL(url)
+	base, err := ParseMCPURL(url)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +217,7 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	if err != nil {
 		return nil, err
 	}
-	base, err := parseMCPURL(sseURL)
+	base, err := ParseMCPURL(sseURL)
 	if err != nil {
 		return nil, err
 	}

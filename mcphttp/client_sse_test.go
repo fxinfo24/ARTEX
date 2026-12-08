@@ -160,12 +160,12 @@ func TestReadSSEEndpointDefaultPort(t *testing.T) {
 
 func TestParseMCPURL(t *testing.T) {
 	for _, raw := range []string{"ftp://x/y", "not-a-url", "http:///nohost", ""} {
-		if _, err := parseMCPURL(raw); err == nil {
+		if _, err := ParseMCPURL(raw); err == nil {
 			t.Errorf("%q accepted, want a refusal", raw)
 		}
 	}
 	for _, raw := range []string{"http://x/y", "https://x:8443/y"} {
-		if _, err := parseMCPURL(raw); err != nil {
+		if _, err := ParseMCPURL(raw); err != nil {
 			t.Errorf("%q refused: %v", raw, err)
 		}
 	}
